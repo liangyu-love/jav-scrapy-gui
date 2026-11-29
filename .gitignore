@@ -1,6 +1,11 @@
 /node_modules
 /dist
 release/
+desktop/target/
+desktop/node_modules/
+desktop/ui/node_modules/
+desktop/ui/dist/
+desktop/src-tauri/gen/
 .tern-project
 .eslintrc.json
 
@@ -12,3 +17,5 @@ combined.log
 bash.exe.stackdump
 filmData.json
 debug.log
+.DS_Store
+._*

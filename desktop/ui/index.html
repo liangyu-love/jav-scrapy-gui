@@ -1,0 +1,594 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="dark">
+  <head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>JAV Studio</title>
+    <link rel="stylesheet" href="/src/styles.css">
+  </head>
+  <body>
+    <div class="app-root">
+      <!-- ═══ Ultra-Clean Top Navigation Bar ═══ -->
+      <header class="navbar">
+        <div class="nav-left">
+          <div class="brand" id="brandHome" role="button" tabindex="0">
+            <div class="brand-icon">
+              <img src="/app-icon.png" alt="JAV Studio">
+            </div>
+            <span class="brand-name">JAV Studio</span>
+          </div>
+
+          <nav class="nav-tabs" aria-label="主界面切换">
+            <button id="tabLibrary" class="nav-tab active" type="button" data-view="library">
+              <span class="ico-slot" data-icon="film"></span>
+              <span>我的片库</span>
+              <span class="tab-count" id="navLibraryCount" hidden>0</span>
+            </button>
+            <button id="tabCrawler" class="nav-tab" type="button" data-view="crawler">
+              <span class="ico-slot" data-icon="sparkles"></span>
+              <span>一键抓取</span>
+            </button>
+          </nav>
+        </div>
+
+        <div class="nav-right">
+          <!-- Live Status Pill (click to toggle log drawer) -->
+          <button id="statusPillBtn" class="status-trigger" type="button" title="查看运行日志">
+            <span class="status-dot idle" id="runDot"></span>
+            <span id="runState">空闲</span>
+            <span class="status-sub" id="statusSub" hidden></span>
+            <span class="status-err-badge" id="navErrorBadge" hidden>0</span>
+          </button>
+
+          <button id="topStopBtn" class="btn-danger-pill" type="button" hidden>
+            <span class="ico-slot" data-icon="stop"></span>
+            <span>停止</span>
+          </button>
+
+          <button id="themeToggleBtn" class="icon-btn" type="button" title="切换浅色 / 暗黑外观">
+            <span class="ico-slot" id="themeIcon" data-icon="sun"></span>
+          </button>
+        </div>
+      </header>
+
+      <!-- ═══ Main Content Stage ═══ -->
+      <main class="main-stage">
+        <!-- ─── VIEW 1: MY LIBRARY (EDGE-TO-EDGE STREAMING GALLERY) ─── -->
+        <section id="view-library" class="view active" aria-label="我的片库">
+          <div class="library-bar">
+            <div class="search-box">
+              <span class="search-ico" data-icon="search"></span>
+              <input id="resultSearch" type="search" placeholder="搜番号、演员、标题或分类...">
+              <kbd class="kbd-chip" id="searchKbd">⌘K</kbd>
+              <button id="clearSearchBtn" class="clear-x" type="button" title="清空" hidden>
+                <span data-icon="close"></span>
+              </button>
+            </div>
+
+            <div class="bar-group">
+              <div class="folder-pill">
+                <span class="ico-slot muted" data-icon="folder"></span>
+                <span id="resultDirName" class="folder-name">未选片库</span>
+                <input id="resultDir" class="sr-only-input" type="text" aria-label="片库目录路径">
+                <button id="chooseResultDir" class="pill-action" type="button">换目录</button>
+                <button id="loadResults" class="pill-action icon-only" type="button" title="重新读取">
+                  <span data-icon="refresh"></span>
+                </button>
+                <button id="openResultDir" class="pill-action icon-only" type="button" title="在文件夹中打开">
+                  <span data-icon="external"></span>
+                </button>
+              </div>
+
+              <select id="sortSelect" class="clean-select" aria-label="排序方式">
+                <option value="default">默认排序</option>
+                <option value="hot-desc">按热度优先</option>
+                <option value="code-asc">按番号 A-Z</option>
+                <option value="magnets-desc">磁力最多</option>
+                <option value="size-desc">体积最大</option>
+              </select>
+
+              <div class="view-switch" role="group" aria-label="显示方式">
+                <button class="vs-btn active" type="button" data-density="large" title="海报视图">
+                  <span data-icon="gridLarge"></span>
+                </button>
+                <button class="vs-btn" type="button" data-density="compact" title="紧凑视图">
+                  <span data-icon="gridCompact"></span>
+                </button>
+                <button class="vs-btn" type="button" data-density="list" title="列表视图">
+                  <span data-icon="list"></span>
+                </button>
+              </div>
+
+              <button id="exportMagnets" class="btn-secondary" type="button">
+                <span class="ico-slot" data-icon="download"></span>
+                <span>导出磁力</span>
+              </button>
+            </div>
+          </div>
+
+          <div class="library-scroll" id="libraryScroll">
+            <!-- Instant Search Match Strip (Matched Actresses & Code Series) -->
+            <section class="search-matches" id="searchMatches" hidden></section>
+
+            <!-- Person / Actress Spotlight Banner (shown when filtering by an actress) -->
+            <section class="person-banner" id="personBanner" hidden>
+              <div class="person-banner-left">
+                <div class="person-avatar" id="personAvatar"></div>
+                <div class="person-info">
+                  <div class="person-eyebrow">人物作品集</div>
+                  <h2 id="personName"></h2>
+                  <p id="personStats"></p>
+                </div>
+              </div>
+              <div class="person-actions">
+                <button id="personCrawlMore" class="btn-accent btn-sm-pill" type="button">
+                  <span class="ico-slot" data-icon="sparkles"></span>
+                  <span>按热度续抓 TA</span>
+                </button>
+                <button id="personExportBtn" class="btn-secondary" type="button">
+                  <span class="ico-slot" data-icon="download"></span>
+                  <span>导出 TA 的磁力</span>
+                </button>
+                <button id="personClearBtn" class="btn-ghost" type="button">返回全部</button>
+              </div>
+            </section>
+
+            <!-- Hero Spotlight -->
+            <section class="hero-card" id="heroSpotlight" hidden>
+              <div class="hero-bg" id="heroBackdrop"></div>
+              <div class="hero-overlay"></div>
+              <div class="hero-content">
+                <div class="hero-left">
+                  <div class="hero-meta-top">
+                    <span class="hero-pill-accent">片库精选</span>
+                    <span class="hero-code" id="heroCode"></span>
+                    <div class="hero-pager">
+                      <button id="heroPrevBtn" class="hero-page-btn" type="button" title="上一部精选">
+                        <span data-icon="chevronLeft"></span>
+                      </button>
+                      <button id="heroNextBtn" class="hero-page-btn" type="button" title="下一部精选">
+                        <span data-icon="chevronRight"></span>
+                      </button>
+                    </div>
+                  </div>
+                  <h2 class="hero-title" id="heroTitle"></h2>
+                  <div class="hero-tags" id="heroTags"></div>
+                  <div class="hero-btns">
+                    <button id="heroCopyMagnet" class="btn-primary" type="button">
+                      <span class="ico-slot" data-icon="copy"></span>
+                      <span>一键复制磁力</span>
+                    </button>
+                    <button id="heroOpenDetail" class="btn-glass" type="button">
+                      <span class="ico-slot" data-icon="eye"></span>
+                      <span>查看详情</span>
+                    </button>
+                    <button id="heroOpenMagnet" class="btn-glass" type="button">
+                      <span class="ico-slot" data-icon="external"></span>
+                      <span>直接下载</span>
+                    </button>
+                  </div>
+                </div>
+                <div class="hero-thumb" id="heroPosterFrame" tabindex="0" role="button" aria-label="打开详情">
+                  <div class="hero-thumb-inner" id="heroPoster"></div>
+                </div>
+              </div>
+            </section>
+
+            <!-- Compact Filter Strip -->
+            <section class="filter-strip" id="filterBar" hidden>
+              <div class="filter-top-row">
+                <div class="scope-pills" role="group" aria-label="磁力筛选">
+                  <button class="scope-chip active" type="button" data-scope="all">
+                    全部 <span id="scopeAllCount">0</span>
+                  </button>
+                  <button class="scope-chip" type="button" data-scope="has-magnet">
+                    有磁力 <span id="scopeMagnetCount">0</span>
+                  </button>
+                  <button class="scope-chip" type="button" data-scope="no-magnet">
+                    无磁力 <span id="scopeEmptyCount">0</span>
+                  </button>
+                </div>
+
+                <div class="filter-right-meta">
+                  <div class="facet-tabs" role="group" aria-label="标签维度">
+                    <button class="facet-tab active" type="button" data-facet="actress">按演员</button>
+                    <button class="facet-tab" type="button" data-facet="prefix">按番号系列</button>
+                    <button class="facet-tab" type="button" data-facet="category">按分类</button>
+                  </div>
+                  <span id="resultStats" class="muted-meta"></span>
+                  <span class="muted-meta"><strong id="resultCount">0</strong> 部 · <strong id="magnetCount">0</strong> 条磁力</span>
+                  <button id="resetFiltersBtn" class="text-btn" type="button" hidden>重置筛选</button>
+                </div>
+              </div>
+              <div id="actressFilter" class="actress-row" aria-label="按演员、番号系列或分类筛选"></div>
+            </section>
+
+            <!-- Friendly Empty State -->
+            <section id="emptyState" class="empty-hero">
+              <div class="empty-graphic" id="emptyArt" aria-hidden="true"></div>
+              <h2 id="emptyTitle">打开片库，或直接抓取新片</h2>
+              <p id="resultsMessage">选择已有片库文件夹即可浏览封面与磁链，也可以点右侧按钮一键开始抓取。</p>
+              <div class="empty-cta-row">
+                <button id="emptyChooseDir" class="btn-primary btn-lg" type="button">
+                  <span class="ico-slot" data-icon="folderOpen"></span>
+                  <span>打开片库文件夹</span>
+                </button>
+                <button id="emptyGoCrawler" class="btn-secondary btn-lg" type="button">
+                  <span class="ico-slot" data-icon="sparkles"></span>
+                  <span>去一键抓取</span>
+                </button>
+              </div>
+            </section>
+
+            <!-- Poster Wall / List -->
+            <div id="resultsList" class="poster-grid density-large" aria-live="polite"></div>
+          </div>
+        </section>
+
+        <!-- ─── VIEW 2: FOOLPROOF ONE-CLICK GRABBER ─── -->
+        <section id="view-crawler" class="view" aria-label="一键抓取" hidden>
+          <div class="grabber-scroll">
+            <form id="crawlForm" class="grabber-container" autocomplete="off">
+              <div class="grabber-header">
+                <h1>一键抓取影片与磁力</h1>
+                <p>底层已自动接管系统代理与防屏蔽镜像；选好数量和目录即可一键开抓，高级参数按需展开。</p>
+              </div>
+
+              <!-- Smart Auto-Detected Environment Strip -->
+              <div class="env-strip" id="envStrip" aria-label="智能环境状态">
+                <div class="env-chip">
+                  <span class="env-dot" id="envProxyDot"></span>
+                  <span class="env-label">网络代理</span>
+                  <strong id="envProxyText">自动检测中...</strong>
+                </div>
+                <div class="env-chip">
+                  <span class="env-dot" id="envMirrorDot"></span>
+                  <span class="env-label">防屏蔽镜像</span>
+                  <strong id="envMirrorText">读取缓存中...</strong>
+                </div>
+                <div class="env-chip">
+                  <span class="env-dot" id="envBrowserDot"></span>
+                  <span class="env-label">验证浏览器</span>
+                  <strong id="envBrowserText">检测中...</strong>
+                </div>
+              </div>
+
+              <!-- Main Simple Card -->
+              <div class="grabber-card">
+                <!-- Step 1: What to grab -->
+                <div class="simple-step">
+                  <div class="step-label">
+                    <span class="step-num">1</span>
+                    <label for="search">想抓什么？<span>（输入演员名自动匹配专属主页；留空抓最新）</span></label>
+                  </div>
+                  <div class="search-sort-row">
+                    <div class="big-input-wrap">
+                      <span class="big-input-ico" data-icon="search"></span>
+                      <input id="search" type="text" placeholder="输入演员名、番号或关键词，例如：七沢みあ、MIDE...">
+                    </div>
+                    <div class="crawl-sort-switch" role="group" aria-label="抓取排序">
+                      <button class="crawl-sort-btn active" type="button" data-crawl-sort="latest">按最新</button>
+                      <button class="crawl-sort-btn" type="button" data-crawl-sort="hot">按热度</button>
+                    </div>
+                  </div>
+                </div>
+
+                <!-- Step 2: How many -->
+                <div class="simple-step">
+                  <div class="step-label">
+                    <span class="step-num">2</span>
+                    <label for="limit">抓多少部？</label>
+                  </div>
+                  <div class="qty-picker">
+                    <button class="qty-pill active" type="button" data-qty="10">
+                      <strong>10 部</strong>
+                      <span>快速尝鲜</span>
+                    </button>
+                    <button class="qty-pill" type="button" data-qty="30">
+                      <strong>30 部</strong>
+                      <span>日常推荐</span>
+                    </button>
+                    <button class="qty-pill" type="button" data-qty="100">
+                      <strong>100 部</strong>
+                      <span>批量收藏</span>
+                    </button>
+                    <button class="qty-pill" type="button" data-qty="0">
+                      <strong>不限</strong>
+                      <span>抓取全部</span>
+                    </button>
+                    <div class="qty-custom">
+                      <span>自定义</span>
+                      <input id="limit" type="number" min="0" value="10" aria-label="自定义抓取数量">
+                    </div>
+                  </div>
+                </div>
+
+                <!-- Step 3: Where to save -->
+                <div class="simple-step">
+                  <div class="step-label">
+                    <span class="step-num">3</span>
+                    <label for="output">保存到哪个文件夹？</label>
+                  </div>
+                  <div class="save-dir-row">
+                    <div class="save-dir-input">
+                      <span class="ico-slot muted" data-icon="folder"></span>
+                      <input id="output" type="text" placeholder="默认保存在当前工作目录">
+                    </div>
+                    <button id="chooseOutput" class="btn-secondary" type="button">
+                      <span class="ico-slot" data-icon="folderOpen"></span>
+                      <span>选择文件夹</span>
+                    </button>
+                    <button id="openOutput" class="btn-ghost icon-only-lg" type="button" title="打开此文件夹">
+                      <span class="ico-slot" data-icon="external"></span>
+                    </button>
+                  </div>
+                </div>
+
+                <!-- Step 4: Built-in Smart Speed Presets -->
+                <div class="simple-step">
+                  <div class="step-label">
+                    <span class="step-num">4</span>
+                    <label>抓取模式<span>（内置并发与防封策略，无需手动调参）</span></label>
+                  </div>
+                  <div class="mode-picker" role="group" aria-label="抓取模式">
+                    <button class="mode-card active" type="button" data-mode="balanced">
+                      <strong>平衡推荐</strong>
+                      <span>2 并发 · 2 秒间隔 · 稳定兼顾封面与磁力</span>
+                    </button>
+                    <button class="mode-card" type="button" data-mode="turbo">
+                      <strong>极速批量</strong>
+                      <span>4 并发 · 1 秒间隔 · 更快抓完大批量列表</span>
+                    </button>
+                    <button class="mode-card" type="button" data-mode="safe">
+                      <strong>防封稳抓</strong>
+                      <span>1 并发 · 3.5 秒间隔 · 降低站点限流概率</span>
+                    </button>
+                  </div>
+                </div>
+
+                <!-- Everyday Quick Toggles -->
+                <div class="quick-toggles">
+                  <label class="inline-toggle" for="nomag">
+                    <input id="nomag" type="checkbox" class="toggle-input" checked>
+                    <span class="toggle-track"></span>
+                    <span>自动跳过没磁力的影片</span>
+                  </label>
+                  <label class="inline-toggle" for="allmag">
+                    <input id="allmag" type="checkbox" class="toggle-input">
+                    <span class="toggle-track"></span>
+                    <span>保存全部磁力（默认只留最大体积）</span>
+                  </label>
+                </div>
+
+                <!-- Big Primary CTA & Live Progress -->
+                <div class="cta-zone">
+                  <div class="cta-buttons">
+                    <button id="startCrawl" class="btn-accent btn-xl" type="button">
+                      <span class="ico-slot" data-icon="play"></span>
+                      <span>开始抓取</span>
+                    </button>
+                    <button id="stopTask" class="btn-danger-lg" type="button" hidden>
+                      <span class="ico-slot" data-icon="stop"></span>
+                      <span>停止抓取</span>
+                    </button>
+                    <button id="startUpdate" class="btn-secondary btn-xl-side" type="button" title="连不上站点时点此刷新可用镜像地址">
+                      <span class="ico-slot" data-icon="refresh"></span>
+                      <span>更新防屏蔽地址</span>
+                    </button>
+                  </div>
+
+                  <!-- Friendly Live Progress Strip -->
+                  <div class="live-feedback" id="liveFeedback" hidden>
+                    <div class="live-feedback-top">
+                      <span class="live-headline" id="liveHeadline">准备就绪</span>
+                      <span class="live-numbers" id="progressLabel">0%</span>
+                    </div>
+                    <div class="progress-track">
+                      <div id="progressBar" class="progress-bar"></div>
+                    </div>
+                    <div class="live-feedback-foot">
+                      <span id="liveStatsText">已写入 0 部 · 错误 0</span>
+                      <button id="openLogFromFeedback" class="text-btn" type="button">查看详细日志</button>
+                    </div>
+                  </div>
+                </div>
+              </div>
+
+              <!-- Collapsible Advanced Settings (hidden by default for foolproof UX!) -->
+              <details class="advanced-box" id="advancedDetails">
+                <summary class="advanced-summary">
+                  <div class="advanced-summary-left">
+                    <span class="ico-slot" data-icon="sliders"></span>
+                    <div>
+                      <strong>高级与网络设置</strong>
+                      <span>代理、并发速度、Cloudflare 绕过、自定义地址与 CLI 命令（一般无需修改）</span>
+                    </div>
+                  </div>
+                  <span class="chevron-ico" data-icon="chevronDown"></span>
+                </summary>
+
+                <div class="advanced-body">
+                  <div class="adv-grid-3">
+                    <div class="field">
+                      <label for="parallel">并发数</label>
+                      <input id="parallel" type="number" min="1" value="2" placeholder="2">
+                    </div>
+                    <div class="field">
+                      <label for="timeout">超时（秒）</label>
+                      <input id="timeout" type="number" min="1" value="30" placeholder="30">
+                    </div>
+                    <div class="field">
+                      <label for="delay">翻页延迟（秒）</label>
+                      <input id="delay" type="number" min="0" step="0.5" value="2" placeholder="2">
+                    </div>
+                  </div>
+
+                  <div class="adv-grid-2">
+                    <div class="field">
+                      <label for="proxy">代理地址<span>（留空自动读取系统代理）</span></label>
+                      <input id="proxy" type="text" placeholder="http://127.0.0.1:7890 或 socks5://...">
+                    </div>
+                    <div class="field">
+                      <label for="base">自定义起始 URL</label>
+                      <input id="base" type="url" placeholder="留空自动使用可用防屏蔽地址">
+                    </div>
+                  </div>
+
+                  <div class="field">
+                    <label for="cookies">手动 Cookies<span>（可选）</span></label>
+                    <input id="cookies" type="text" placeholder="key1=value1; key2=value2">
+                  </div>
+
+                  <div class="adv-switches">
+                    <label class="adv-switch-item" for="cloudflare">
+                      <div>
+                        <strong>Cloudflare 绕过</strong>
+                        <span>调用本机 Chrome 完成年龄验证</span>
+                      </div>
+                      <input id="cloudflare" type="checkbox" class="toggle-input">
+                      <span class="toggle-track"></span>
+                    </label>
+                    <label class="adv-switch-item" for="nopic">
+                      <div>
+                        <strong>跳过封面下载</strong>
+                        <span>仅保存片名和磁力，速度更快</span>
+                      </div>
+                      <input id="nopic" type="checkbox" class="toggle-input">
+                      <span class="toggle-track"></span>
+                    </label>
+                    <label class="adv-switch-item" for="noStrictSsl">
+                      <div>
+                        <strong>忽略 SSL 证书错误</strong>
+                        <span>代理自签名证书报错时开启</span>
+                      </div>
+                      <input id="noStrictSsl" type="checkbox" class="toggle-input">
+                      <span class="toggle-track"></span>
+                    </label>
+                    <label class="adv-switch-item" for="debug">
+                      <div>
+                        <strong>调试日志</strong>
+                        <span>在运行日志中输出详细调试信息</span>
+                      </div>
+                      <input id="debug" type="checkbox" class="toggle-input">
+                      <span class="toggle-track"></span>
+                    </label>
+                  </div>
+
+                  <div class="cli-box">
+                    <div class="cli-box-head">
+                      <span>等效命令行</span>
+                      <button id="copyCommandBtn" class="text-btn" type="button">复制命令</button>
+                    </div>
+                    <textarea id="commandPreview" class="command-preview" readonly rows="2">jav crawl</textarea>
+                  </div>
+                </div>
+              </details>
+            </form>
+          </div>
+        </section>
+      </main>
+    </div>
+
+    <!-- ═══ Slide-Over Log Drawer (Out of the way unless clicked) ═══ -->
+    <div id="logDrawerWrap" class="drawer-wrap" aria-hidden="true">
+      <div id="logBackdrop" class="drawer-backdrop"></div>
+      <aside class="log-sheet" aria-label="运行日志">
+        <header class="sheet-header">
+          <div>
+            <h3>运行日志</h3>
+            <p id="sheetStatusText">空闲 · 共 0 条记录</p>
+          </div>
+          <button id="closeLogDrawer" class="icon-btn" type="button" title="关闭">
+            <span data-icon="close"></span>
+          </button>
+        </header>
+
+        <div class="sheet-tools">
+          <div class="filter-pills" role="group" aria-label="日志级别">
+            <button class="f-pill log-filter active" type="button" data-filter="all">全部</button>
+            <button class="f-pill log-filter" type="button" data-filter="success">成功</button>
+            <button class="f-pill log-filter" type="button" data-filter="warn">警告</button>
+            <button class="f-pill log-filter" type="button" data-filter="error">错误</button>
+          </div>
+          <div class="sheet-tools-right">
+            <button id="copyAllLogs" class="text-btn" type="button">复制</button>
+            <button id="clearLog" class="text-btn" type="button">清空</button>
+          </div>
+        </div>
+
+        <pre id="logOutput" class="log-output"></pre>
+      </aside>
+    </div>
+
+    <!-- ═══ Theater Detail Modal ═══ -->
+    <section id="detailModal" class="modal" aria-hidden="true" role="dialog" aria-modal="true" aria-labelledby="detailTitle">
+      <div id="modalBackdrop" class="modal-backdrop"></div>
+      <article class="theater-dialog">
+        <div class="theater-ambient" id="detailAmbient"></div>
+
+        <header class="theater-topbar">
+          <div class="theater-nav">
+            <button id="detailPrevBtn" class="btn-glass btn-xs" type="button" title="上一部 (←)">
+              <span class="ico-slot" data-icon="chevronLeft"></span>
+              <span>上一部</span>
+            </button>
+            <span id="detailIndexLabel" class="theater-counter">1 / 1</span>
+            <button id="detailNextBtn" class="btn-glass btn-xs" type="button" title="下一部 (→)">
+              <span>下一部</span>
+              <span class="ico-slot" data-icon="chevronRight"></span>
+            </button>
+          </div>
+          <button id="closeDetailModal" class="icon-btn modal-close" type="button" title="关闭 (Esc)">
+            <span data-icon="close"></span>
+          </button>
+        </header>
+
+        <div class="theater-body">
+          <div class="theater-media">
+            <div id="detailPoster" class="detail-poster" title="点击放大查看封面"></div>
+            <div class="detail-actions">
+              <button id="copyDetailFirst" class="btn-primary" type="button">
+                <span class="ico-slot" data-icon="copy"></span>
+                <span>复制首个磁力</span>
+              </button>
+              <button id="openDetailFirst" class="btn-accent-soft" type="button">
+                <span class="ico-slot" data-icon="external"></span>
+                <span>调用下载器</span>
+              </button>
+              <button id="copyDetailAll" class="btn-secondary" type="button">
+                <span>复制全部</span>
+              </button>
+            </div>
+          </div>
+
+          <div class="theater-info">
+            <div id="detailTags" class="tag-row"></div>
+            <h2 id="detailTitle"></h2>
+            <div id="detailMeta" class="detail-meta"></div>
+
+            <div class="magnet-section">
+              <div class="magnet-section-head">
+                <span class="magnet-head-title">磁力资源</span>
+                <span id="detailMagnetCount" class="magnet-head-count">0 条</span>
+              </div>
+              <div id="detailMagnetList" class="detail-magnet-list"></div>
+            </div>
+          </div>
+        </div>
+      </article>
+    </section>
+
+    <!-- ═══ Poster Lightbox ═══ -->
+    <div id="posterLightbox" class="lightbox" aria-hidden="true">
+      <button id="closeLightbox" class="lightbox-close" type="button" title="关闭放大视图">
+        <span data-icon="close"></span>
+      </button>
+      <img id="lightboxImg" src="" alt="Full resolution poster">
+    </div>
+
+    <!-- ═══ Floating Toast Stack ═══ -->
+    <div id="toastContainer" class="toast-container" aria-live="polite"></div>
+
+    <script type="module" src="/src/main.js"></script>
+  </body>
+</html>

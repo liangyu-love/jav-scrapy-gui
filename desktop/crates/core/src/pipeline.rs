@@ -1,0 +1,591 @@
+use std::collections::{HashSet, VecDeque};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Arc;
+use std::time::Duration;
+
+use tokio::sync::{mpsc, oneshot, Mutex, Semaphore};
+use tokio::task::JoinSet;
+use tokio_util::sync::CancellationToken;
+
+use crate::antiblock::{load_anti_block_urls, merge_anti_block_urls, urls_from_html};
+use crate::cloudflare::{browser_missing_message, collect_cookies, find_browser};
+use crate::config::{index_page_url, referer_for, search_star_url, CrawlArgs, CrawlOptions};
+use crate::error::{Error, Result};
+use crate::files::{poster_filename, sort_films_by_hot, write_film};
+use crate::http::{image_url, magnet_url, HttpClient};
+use crate::magnets::parse_magnets_detailed;
+use crate::model::{stage_limits, CrawlSort, EngineEvent, FilmData, LogLevel, Metadata};
+use crate::parser::{
+    parse_metadata, parse_page_cards, parse_star_profile_url, resolve_link, IndexCard,
+};
+use crate::proxy::detect_system_proxy;
+
+#[derive(Debug, Clone, Copy)]
+pub struct CrawlSummary {
+    pub saved: u64,
+    pub scheduled: u64,
+}
+
+struct FileWriteRequest {
+    film: FilmData,
+    reply: oneshot::Sender<bool>,
+}
+
+pub fn prepare_crawl(args: CrawlArgs) -> CrawlOptions {
+    let cache = if args.base.as_ref().is_some_and(|value| !value.trim().is_empty()) {
+        Vec::new()
+    } else {
+        load_anti_block_urls()
+    };
+    crate::config::options_from_parts(args, detect_system_proxy(), &cache)
+}
+
+pub fn prepare_update() -> CrawlOptions {
+    prepare_crawl(CrawlArgs::default())
+}
+
+pub async fn crawl(
+    options: CrawlOptions,
+    cancel: CancellationToken,
+    tx: mpsc::UnboundedSender<EngineEvent>,
+) -> Result<CrawlSummary> {
+    if options.cloudflare && find_browser().is_none() {
+        return Err(emit_fail(&tx, browser_missing_message()));
+    }
+    let extra_cookie = if options.cloudflare {
+        let browser = find_browser().expect("browser checked above");
+        log(
+            &tx,
+            LogLevel::Info,
+            "正在通过本机浏览器完成年龄验证，并取回 Cookie",
+        );
+        Some(
+            collect_cookies(&browser, &options.base, options.proxy.as_deref(), &cancel)
+                .await
+                .map_err(|error| {
+                    if cancel.is_cancelled() {
+                        let _ = tx.send(EngineEvent::Cancelled);
+                        error
+                    } else {
+                        emit_fail(&tx, error)
+                    }
+                })?,
+        )
+    } else {
+        None
+    };
+
+    let client = HttpClient::new(&options, extra_cookie)
+        .map_err(|error| emit_fail(&tx, error))?
+        .with_events(tx.clone());
+    let limits = stage_limits(options.parallel);
+    log(&tx, LogLevel::Info, "开始抓取 Jav 影片...");
+    if options.limit > 0 {
+        log(&tx, LogLevel::Info, format!("目标抓取数量: {}", options.limit));
+    }
+    if options.sort == CrawlSort::Hot {
+        log(
+            &tx,
+            LogLevel::Info,
+            "排序模式: 按热度优先（优先含字幕/高清/多磁链热门作品）",
+        );
+    }
+    log(
+        &tx,
+        LogLevel::Info,
+        format!(
+            "并发配置: 索引 {}, 详情 {}, 写入 {}, 图片 {}",
+            limits.index, limits.detail, limits.files, limits.images
+        ),
+    );
+
+    // If searching a person/actress name, try resolving her dedicated /star/<id> page first.
+    let mut effective_base = options.base.clone();
+    let mut effective_search = options.search.clone();
+    if let Some(keyword) = options.search.as_deref() {
+        if looks_like_person_name(keyword) {
+            let star_search = search_star_url(&options.base, keyword);
+            log(
+                &tx,
+                LogLevel::Debug,
+                format!("尝试匹配演员专属主页: {star_search}"),
+            );
+            if let Ok(html) = client.get_text(&star_search, false, &cancel).await {
+                if let Some(star_href) = parse_star_profile_url(&html, keyword) {
+                    let star_url = resolve_link(&options.base, &star_href);
+                    log(
+                        &tx,
+                        LogLevel::Info,
+                        format!("已自动匹配演员主页: {star_url}"),
+                    );
+                    effective_base = star_url;
+                    effective_search = None;
+                }
+            }
+        }
+    }
+    log(&tx, LogLevel::Info, format!("起始页: {effective_base}"));
+
+    let (file_tx, file_rx) = mpsc::channel::<FileWriteRequest>(limits.files.max(1) * 4);
+    let (image_tx, image_rx) = mpsc::channel::<Metadata>(limits.images.max(1) * 4);
+    let saved_total = Arc::new(AtomicU64::new(0));
+    let file_handle = tokio::spawn(file_worker(
+        file_rx,
+        options.output.clone(),
+        saved_total.clone(),
+        tx.clone(),
+    ));
+    let image_handle = tokio::spawn(image_worker(
+        image_rx,
+        client.clone_handle(),
+        limits.images,
+        options.output.clone(),
+        options.base.clone(),
+        tx.clone(),
+        cancel.clone(),
+    ));
+
+    let detail_limit = Arc::new(Semaphore::new(limits.detail));
+    let mut details: JoinSet<bool> = JoinSet::new();
+    let mut queue: VecDeque<(String, IndexCard)> = VecDeque::new();
+    let mut seen_links: HashSet<String> = HashSet::new();
+    let mut page = 1u32;
+    let mut pages_fetched = 0u32;
+    let mut exhausted = false;
+    let mut scheduled = 0u64;
+    let mut accepted_saved = 0u64;
+    let mut in_flight = 0usize;
+    let mut fatal: Option<String> = None;
+
+    // When sorting by hotness with a limit, pre-scan up to 3 pages to build a hotter candidate pool.
+    let prescan_pages: u32 = if options.sort == CrawlSort::Hot && options.limit > 0 {
+        3
+    } else {
+        1
+    };
+
+    loop {
+        if cancel.is_cancelled() {
+            break;
+        }
+        if options.limit > 0 && accepted_saved >= options.limit {
+            break;
+        }
+
+        // Refill candidate queue from index pages when empty and more items are needed.
+        if queue.is_empty() && !exhausted {
+            let pages_to_read = if pages_fetched == 0 { prescan_pages } else { 1 };
+            let mut batch: Vec<(String, IndexCard)> = Vec::new();
+            for step in 0..pages_to_read {
+                if cancel.is_cancelled() {
+                    break;
+                }
+                if pages_fetched > 0 && options.delay_secs > 0.0 {
+                    let delay = Duration::from_secs_f64(options.delay_secs);
+                    log(
+                        &tx,
+                        LogLevel::Info,
+                        format!("等待 {} 秒后继续抓取下一页...", options.delay_secs),
+                    );
+                    tokio::select! {
+                        _ = cancel.cancelled() => break,
+                        _ = tokio::time::sleep(delay) => {}
+                    }
+                }
+                let page_url = index_page_url(&effective_base, effective_search.as_deref(), page);
+                log(&tx, LogLevel::Info, format!("正在抓取第{page}页: {page_url}"));
+                let html = match client.get_text(&page_url, false, &cancel).await {
+                    Ok(html) => html,
+                    Err(error) => {
+                        if !cancel.is_cancelled() {
+                            let message = format!("抓取第{page}页时出错: {error}");
+                            log(&tx, LogLevel::Error, message.clone());
+                            fatal = Some(message);
+                        }
+                        exhausted = true;
+                        break;
+                    }
+                };
+                pages_fetched += 1;
+                let cards = parse_page_cards(&html);
+                log(
+                    &tx,
+                    LogLevel::Info,
+                    format!("第{page}页抓取到{}部影片", cards.len()),
+                );
+                if cards.is_empty() {
+                    log(&tx, LogLevel::Warn, format!("第{page}页没有影片，停止翻页"));
+                    exhausted = true;
+                    break;
+                }
+                for card in cards {
+                    let resolved = resolve_link(&page_url, &card.href);
+                    if seen_links.insert(resolved.clone()) {
+                        batch.push((resolved, card));
+                    }
+                }
+                page += 1;
+                if options.limit > 0 && step + 1 < pages_to_read && batch.len() as u64 >= options.limit * 2 {
+                    break;
+                }
+            }
+            if options.sort == CrawlSort::Hot && batch.len() > 1 {
+                batch.sort_by(|left, right| right.1.hot_hint.cmp(&left.1.hot_hint));
+                log(
+                    &tx,
+                    LogLevel::Info,
+                    format!("已按热度预筛 {} 部候选影片，优先抓取含字幕/高清作品", batch.len()),
+                );
+            }
+            queue.extend(batch);
+        }
+
+        // Spawn detail tasks up to concurrency and remaining needed count.
+        let spawn_budget = if options.limit == 0 {
+            limits.detail.saturating_sub(in_flight)
+        } else {
+            let needed = options.limit.saturating_sub(accepted_saved) as usize;
+            needed.min(limits.detail).saturating_sub(in_flight)
+        };
+
+        for _ in 0..spawn_budget {
+            let Some((link, card)) = queue.pop_front() else {
+                break;
+            };
+            if cancel.is_cancelled() {
+                break;
+            }
+            scheduled += 1;
+            in_flight += 1;
+            let permit = detail_limit.clone();
+            let client_task = client.clone_handle();
+            let file_tx = file_tx.clone();
+            let image_tx = image_tx.clone();
+            let tx = tx.clone();
+            let cancel = cancel.clone();
+            let base = options.base.clone();
+            let all_magnets = options.all_magnets;
+            let skip_empty = options.skip_empty_magnet;
+            let skip_images = options.skip_images;
+            details.spawn(async move {
+                let Ok(_permit) = permit.acquire().await else {
+                    return false;
+                };
+                if cancel.is_cancelled() {
+                    return false;
+                }
+                process_detail(
+                    client_task,
+                    link,
+                    card,
+                    base,
+                    all_magnets,
+                    skip_empty,
+                    skip_images,
+                    file_tx,
+                    image_tx,
+                    tx,
+                    cancel,
+                )
+                .await
+            });
+        }
+
+        if in_flight > 0 {
+            tokio::select! {
+                _ = cancel.cancelled() => break,
+                joined = details.join_next() => {
+                    match joined {
+                        Some(Ok(saved_ok)) => {
+                            in_flight = in_flight.saturating_sub(1);
+                            if saved_ok {
+                                accepted_saved += 1;
+                            }
+                        }
+                        Some(Err(_)) => {
+                            in_flight = in_flight.saturating_sub(1);
+                        }
+                        None => {
+                            in_flight = 0;
+                        }
+                    }
+                }
+            }
+        } else if exhausted || queue.is_empty() {
+            break;
+        }
+    }
+
+    drop(file_tx);
+    drop(image_tx);
+    while details.join_next().await.is_some() {}
+    let _ = file_handle.await;
+    let _ = image_handle.await;
+    let saved = saved_total.load(Ordering::Relaxed);
+
+    if cancel.is_cancelled() {
+        let _ = tx.send(EngineEvent::Cancelled);
+        return Ok(CrawlSummary { saved, scheduled });
+    }
+    if saved == 0 {
+        if let Some(message) = fatal {
+            return Err(emit_fail(&tx, message));
+        }
+    }
+    if options.sort == CrawlSort::Hot && saved > 1 {
+        if let Err(error) = sort_films_by_hot(&options.output) {
+            log(&tx, LogLevel::Warn, format!("按热度重排结果文件失败: {error}"));
+        }
+    }
+    log(&tx, LogLevel::Info, format!("抓取完成，共写入 {saved} 部影片"));
+    let _ = tx.send(EngineEvent::Finished { saved });
+    Ok(CrawlSummary { saved, scheduled })
+}
+
+pub async fn update_antiblock(
+    options: CrawlOptions,
+    cancel: CancellationToken,
+    tx: mpsc::UnboundedSender<EngineEvent>,
+) -> Result<usize> {
+    log(&tx, LogLevel::Info, "开始检测最新防屏蔽地址...");
+    let client = HttpClient::new(&options, None)
+        .map_err(|error| emit_fail(&tx, error))?
+        .with_events(tx.clone());
+    let html = match client.get_text(&options.base, false, &cancel).await {
+        Ok(html) => html,
+        Err(error) => {
+            if cancel.is_cancelled() {
+                let _ = tx.send(EngineEvent::Cancelled);
+                return Ok(0);
+            }
+            return Err(emit_fail(&tx, error));
+        }
+    };
+    let found = urls_from_html(&html);
+    let total = merge_anti_block_urls(&found).map_err(|error| emit_fail(&tx, error))?;
+    if found.is_empty() {
+        log(
+            &tx,
+            LogLevel::Warn,
+            format!("未找到新的防屏蔽地址，当前缓存共 {total} 个"),
+        );
+    } else {
+        log(
+            &tx,
+            LogLevel::Info,
+            format!("检测到 {} 个防屏蔽地址，缓存现有 {total} 个", found.len()),
+        );
+    }
+    let _ = tx.send(EngineEvent::Finished {
+        saved: total as u64,
+    });
+    Ok(total)
+}
+
+fn looks_like_person_name(keyword: &str) -> bool {
+    let trimmed = keyword.trim();
+    if trimmed.is_empty() || trimmed.len() > 40 {
+        return false;
+    }
+    // Codes like SSIS-960, MIDE, ABC123 are ASCII alphanumeric/hyphen.
+    if trimmed
+        .chars()
+        .all(|ch| ch.is_ascii_alphanumeric() || ch == '-' || ch == '_')
+    {
+        return false;
+    }
+    true
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn process_detail(
+    client: HttpClient,
+    link: String,
+    card: IndexCard,
+    base: String,
+    all_magnets: bool,
+    skip_empty: bool,
+    skip_images: bool,
+    file_tx: mpsc::Sender<FileWriteRequest>,
+    image_tx: mpsc::Sender<Metadata>,
+    tx: mpsc::UnboundedSender<EngineEvent>,
+    cancel: CancellationToken,
+) -> bool {
+    log(&tx, LogLevel::Info, format!("开始处理详情页: {link}"));
+    let html = match client.get_text(&link, false, &cancel).await {
+        Ok(html) => html,
+        Err(error) => {
+            if !cancel.is_cancelled() {
+                log(&tx, LogLevel::Error, format!("处理详情页失败: {link}: {error}"));
+            }
+            return false;
+        }
+    };
+    let metadata = match parse_metadata(&html) {
+        Ok(metadata) => metadata,
+        Err(error) => {
+            log(&tx, LogLevel::Warn, format!("解析详情页失败: {link}: {error}"));
+            return false;
+        }
+    };
+    let (magnets, raw_magnet_count, max_size_mb) = match magnet_url(&base, &metadata) {
+        Ok(url) => match client.get_text(&url, true, &cancel).await {
+            Ok(body) => match parse_magnets_detailed(&body, all_magnets) {
+                Some(parsed) => (parsed.links, parsed.total_found, parsed.max_size_mb),
+                None => (Vec::new(), 0, 0.0),
+            },
+            Err(error) => {
+                if !cancel.is_cancelled() {
+                    log(
+                        &tx,
+                        LogLevel::Warn,
+                        format!("磁力链接获取失败: {}: {error}", metadata.title),
+                    );
+                }
+                (Vec::new(), 0, 0.0)
+            }
+        },
+        Err(error) => {
+            log(
+                &tx,
+                LogLevel::Warn,
+                format!("磁力链接参数无效: {}: {error}", metadata.title),
+            );
+            (Vec::new(), 0, 0.0)
+        }
+    };
+    if skip_empty && magnets.is_empty() {
+        log(&tx, LogLevel::Info, format!("跳过无磁力: {}", metadata.title));
+        return false;
+    }
+    let mut hot_score = card.hot_hint + (raw_magnet_count as u32) * 12;
+    if max_size_mb >= 6144.0 || metadata.category.iter().any(|c| c.eq_ignore_ascii_case("4k")) {
+        hot_score += 10;
+    }
+    let film = FilmData {
+        title: metadata.title.clone(),
+        category: metadata.category.clone(),
+        actress: metadata.actress.clone(),
+        magnet_links: magnets,
+        release_date: card.release_date,
+        tags: card.tags,
+        hot_score: Some(hot_score),
+    };
+    let (reply_tx, reply_rx) = oneshot::channel();
+    if file_tx
+        .send(FileWriteRequest {
+            film,
+            reply: reply_tx,
+        })
+        .await
+        .is_err()
+    {
+        return false;
+    }
+    let saved_ok = reply_rx.await.unwrap_or(false);
+    if saved_ok && !skip_images && !cancel.is_cancelled() {
+        let _ = image_tx.send(metadata).await;
+    }
+    saved_ok
+}
+
+async fn file_worker(
+    mut rx: mpsc::Receiver<FileWriteRequest>,
+    output: std::path::PathBuf,
+    saved: Arc<AtomicU64>,
+    tx: mpsc::UnboundedSender<EngineEvent>,
+) {
+    let lock = Mutex::new(());
+    while let Some(request) = rx.recv().await {
+        let _guard = lock.lock().await;
+        let ok = match write_film(&output, &request.film) {
+            Ok(true) => {
+                saved.fetch_add(1, Ordering::Relaxed);
+                log(&tx, LogLevel::Info, format!("已抓取 {}", request.film.title));
+                true
+            }
+            Ok(false) => {
+                log(
+                    &tx,
+                    LogLevel::Info,
+                    format!("跳过重复影片: {}", request.film.title),
+                );
+                false
+            }
+            Err(error) => {
+                log(
+                    &tx,
+                    LogLevel::Error,
+                    format!("写入影片失败: {}: {error}", request.film.title),
+                );
+                false
+            }
+        };
+        let _ = request.reply.send(ok);
+    }
+}
+
+async fn image_worker(
+    mut rx: mpsc::Receiver<Metadata>,
+    client: HttpClient,
+    image_concurrency: usize,
+    output: std::path::PathBuf,
+    base: String,
+    tx: mpsc::UnboundedSender<EngineEvent>,
+    cancel: CancellationToken,
+) {
+    let semaphore = Arc::new(Semaphore::new(image_concurrency.max(1)));
+    let mut tasks = JoinSet::new();
+    loop {
+        let metadata = tokio::select! {
+            _ = cancel.cancelled() => break,
+            item = rx.recv() => match item {
+                Some(metadata) => metadata,
+                None => break,
+            }
+        };
+        let Ok(permit) = semaphore.clone().acquire_owned().await else {
+            break;
+        };
+        let client = client.clone_handle();
+        let output = output.clone();
+        let base = base.clone();
+        let tx = tx.clone();
+        let cancel = cancel.clone();
+        tasks.spawn(async move {
+            let _permit = permit;
+            let url = image_url(&base, &metadata.img);
+            let path = output.join(poster_filename(&metadata.title));
+            let referer = referer_for(&base);
+            match client.download(&url, &path, &referer, &cancel).await {
+                Ok(true) => log(&tx, LogLevel::Info, format!("已下载封面: {}", metadata.title)),
+                Ok(false) => log(&tx, LogLevel::Debug, format!("封面已存在: {}", metadata.title)),
+                Err(error) => {
+                    if !cancel.is_cancelled() {
+                        log(
+                            &tx,
+                            LogLevel::Warn,
+                            format!("封面下载失败: {}: {error}", metadata.title),
+                        );
+                    }
+                }
+            }
+        });
+    }
+    while tasks.join_next().await.is_some() {}
+}
+
+fn emit_fail(tx: &mpsc::UnboundedSender<EngineEvent>, error: impl std::fmt::Display) -> Error {
+    let message = error.to_string();
+    let _ = tx.send(EngineEvent::Failed {
+        message: message.clone(),
+    });
+    Error::message(message)
+}
+
+fn log(tx: &mpsc::UnboundedSender<EngineEvent>, level: LogLevel, message: impl Into<String>) {
+    let _ = tx.send(EngineEvent::Log {
+        level,
+        message: message.into(),
+    });
+}

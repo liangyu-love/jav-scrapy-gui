@@ -1,5 +1,20 @@
 # 🎬 jav-scrapy-gui
 
+跨平台桌面版在 [`desktop/`](desktop/README.md)：Rust 爬虫核心加 Tauri 影院级暗黑片库工作台，支持 Windows、macOS 和 Linux。
+
+```bash
+cd desktop
+export CARGO_TARGET_DIR="$HOME/.cache/jav-scrapy-target"
+cargo test
+pnpm install
+pnpm --dir ui install
+pnpm tauri dev
+```
+
+命令行：`cargo run -p jav-cli -- crawl`。`src/` 和 `gui/` 是原来的 TypeScript 爬虫和 Electron 启动器，留作对照。
+
+## 旧版说明
+
 一个基于 TypeScript 的高性能 JAV 内容爬虫，采用多队列架构，具有防屏蔽功能和并发处理能力。附带 Electron 可视化启动器，提供樱粉主题 GUI 界面。
 
 ## ✨ 特性
