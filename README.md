@@ -4,7 +4,6 @@
 
 ```bash
 cd desktop
-export CARGO_TARGET_DIR="$HOME/.cache/jav-scrapy-target"
 cargo test
 pnpm install
 pnpm --dir ui install

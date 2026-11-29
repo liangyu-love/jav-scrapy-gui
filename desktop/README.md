@@ -14,7 +14,6 @@ export PATH="$CARGO_HOME/bin:/Volumes/fanxiang2T/tools/nodejs/bin:$PATH"
 
 ```bash
 cd desktop
-export CARGO_TARGET_DIR="$HOME/.cache/jav-scrapy-target"
 cargo test
 cargo run -p jav-cli -- crawl --help
 pnpm install
@@ -22,7 +21,7 @@ pnpm --dir ui install
 pnpm tauri dev
 ```
 
-项目在 ExFAT 上时，`target/` 会带出 `._` 旁路文件，Tauri 读取权限文件会失败。上面的 `CARGO_TARGET_DIR` 把编译产物放到本机 APFS。`pnpm tauri dev` 也会默认使用这个目录。
+项目要放在 APFS 上。ExFAT 会在 `target/` 和源码旁生成 `._` 旁路文件，Tauri 读取权限文件会失败。
 
 `pnpm tauri dev` 会打开窗口。命令行和窗口用同一套 `jav-core`。
 

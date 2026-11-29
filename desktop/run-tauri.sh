@@ -12,13 +12,7 @@ fi
 if [[ -d "/Volumes/fanxiang2T/tools/nodejs/bin" ]]; then
   export PATH="/Volumes/fanxiang2T/tools/nodejs/bin:${PATH}"
 fi
-# The project sits on ExFAT. Cargo's target directory there grows AppleDouble
-# files, and Tauri's permission scan rejects them. Keep build output on APFS.
-if [[ -z "${CARGO_TARGET_DIR}" ]]; then
-  export CARGO_TARGET_DIR="${HOME}/.cache/jav-scrapy-target"
-fi
-mkdir -p "${CARGO_TARGET_DIR}"
-# ExFAT writes AppleDouble sidecars next to source files. Tauri treats every
-# file under capabilities/ as JSON.
+# On ExFAT, macOS writes AppleDouble sidecars next to source files, and Tauri
+# treats every file under capabilities/ as JSON. Harmless on APFS.
 find "${0:A:h}/src-tauri" -name '._*' -delete
 exec "${0:A:h}/node_modules/.bin/tauri" "$@"
