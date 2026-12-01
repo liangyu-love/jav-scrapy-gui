@@ -468,3 +468,219 @@ async fn cloudflare_without_browser_fails_with_clear_error() {
     assert!(saw_failed);
     std::env::remove_var("JAV_CHROME_PATH");
 }
+
+#[tokio::test]
+async fn skips_existing_films_incrementally_without_refetching_details() {
+    let abc101_hits = Arc::new(AtomicUsize::new(0));
+    let abc101_hits_srv = abc101_hits.clone();
+    let routes = Arc::new(fixture_routes());
+    let server = start_mock_server(move |path, _req| {
+        if path == "/ABC-101" {
+            abc101_hits_srv.fetch_add(1, Ordering::SeqCst);
+        }
+        if path.starts_with("/ajax/uncledatoolsbyajax.php") {
+            return (200, "text/html", mock_ajax(path));
+        }
+        if let Some(body) = routes.get(path) {
+            (200, "text/html", body.clone())
+        } else {
+            (404, "text/plain", b"not found".to_vec())
+        }
+    })
+    .await;
+
+    let dir = tempfile::tempdir().unwrap();
+    // Pre-seed filmData.json with ABC-101 so incremental crawl skips it cleanly.
+    jav_core::files::write_film(
+        dir.path(),
+        &jav_core::FilmData {
+            title: "ABC-101 First Film".into(),
+            magnet_links: vec![jav_core::MagnetLink {
+                link: "magnet:?xt=urn:btih:PREEXISTING".into(),
+                size: "2.00GB".into(),
+            }],
+            category: vec!["Drama".into()],
+            actress: vec!["Actor A".into()],
+            release_date: None,
+            tags: vec![],
+            hot_score: None,
+        },
+    )
+    .unwrap();
+
+    let mut options = base_options(server.base_url.clone(), dir.path().to_path_buf());
+    options.skip_existing = true;
+    options.limit = 1;
+    options.skip_empty_magnet = true;
+    options.skip_images = true;
+
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    let summary = crawl(options, CancellationToken::new(), tx).await.unwrap();
+
+    assert_eq!(
+        abc101_hits.load(Ordering::SeqCst),
+        0,
+        "pre-existing ABC-101 should not be re-fetched"
+    );
+    assert_eq!(summary.saved, 1);
+    assert!(summary.skipped >= 1);
+
+    let mut saw_progress = false;
+    let mut saw_film_saved = false;
+    while let Ok(event) = rx.try_recv() {
+        match event {
+            EngineEvent::Progress(p) if p.phase == "done" => saw_progress = true,
+            EngineEvent::FilmSaved { saved, .. } if saved == 1 => saw_film_saved = true,
+            _ => {}
+        }
+    }
+    assert!(saw_progress);
+    assert!(saw_film_saved);
+
+    let films = read_films(dir.path()).unwrap();
+    assert_eq!(films.len(), 2);
+    assert!(films.iter().any(|f| f.title.starts_with("ABC-101")));
+    assert!(films.iter().any(|f| f.title.starts_with("ABC-103")));
+}
+
+#[tokio::test]
+async fn crawls_batch_codes_with_direct_and_search_fallback() {
+    let existing_hits = Arc::new(AtomicUsize::new(0));
+    let existing_hits_srv = existing_hits.clone();
+    let routes = Arc::new(fixture_routes());
+    let server = start_mock_server(move |path, _req| {
+        if path == "/OLD-001" {
+            existing_hits_srv.fetch_add(1, Ordering::SeqCst);
+        }
+        if path == "/search/FALLBACK-103" {
+            return (
+                200,
+                "text/html",
+                b"<html><body><a class=\"movie-box\" href=\"/ABC-103\"><date>ABC-103</date></a></body></html>"
+                    .to_vec(),
+            );
+        }
+        if path.starts_with("/ajax/uncledatoolsbyajax.php") {
+            return (200, "text/html", mock_ajax(path));
+        }
+        if let Some(body) = routes.get(path) {
+            (200, "text/html", body.clone())
+        } else {
+            (404, "text/plain", b"not found".to_vec())
+        }
+    })
+    .await;
+
+    let dir = tempfile::tempdir().unwrap();
+    jav_core::files::write_film(
+        dir.path(),
+        &jav_core::FilmData {
+            title: "OLD-001 Already There".into(),
+            magnet_links: vec![],
+            category: vec![],
+            actress: vec![],
+            release_date: None,
+            tags: vec![],
+            hot_score: None,
+        },
+    )
+    .unwrap();
+
+    let mut options = base_options(server.base_url.clone(), dir.path().to_path_buf());
+    options.skip_existing = true;
+    options.skip_images = true;
+    options.codes = vec![
+        "OLD-001".into(),
+        "ABC-101".into(),
+        "FALLBACK-103".into(),
+    ];
+
+    let (tx, _rx) = mpsc::unbounded_channel();
+    let summary = crawl(options, CancellationToken::new(), tx).await.unwrap();
+
+    assert_eq!(existing_hits.load(Ordering::SeqCst), 0);
+    assert_eq!(summary.skipped, 1);
+    assert_eq!(summary.saved, 2);
+
+    let films = read_films(dir.path()).unwrap();
+    assert_eq!(films.len(), 3);
+    assert!(films.iter().any(|f| f.title.starts_with("ABC-101")));
+    assert!(films.iter().any(|f| f.title.starts_with("ABC-103")));
+}
+
+#[tokio::test]
+async fn skips_more_than_five_existing_pages_and_reaches_new_film() {
+    let server = start_mock_server(move |path, _req| {
+        if path == "/" {
+            return (
+                200,
+                "text/html",
+                b"<html><body><a class=\"movie-box\" href=\"/OLD-101\">1</a></body></html>".to_vec(),
+            );
+        }
+        if let Some(num) = path.strip_prefix("/page/").and_then(|s| s.parse::<u32>().ok()) {
+            if (2..=6).contains(&num) {
+                let html = format!(
+                    "<html><body><a class=\"movie-box\" href=\"/OLD-10{num}\">{num}</a></body></html>"
+                );
+                return (200, "text/html", html.into_bytes());
+            }
+            if num == 7 {
+                return (
+                    200,
+                    "text/html",
+                    b"<html><body><a class=\"movie-box\" href=\"/NEW-707\">7</a></body></html>"
+                        .to_vec(),
+                );
+            }
+            return (200, "text/html", b"<html><body></body></html>".to_vec());
+        }
+        if path == "/NEW-707" {
+            return (
+                200,
+                "text/html",
+                br#"<html><body><h3>NEW-707 Fresh Film</h3><script>var gid=707; var uc=0; var img='/p.jpg';</script></body></html>"#
+                    .to_vec(),
+            );
+        }
+        if path.starts_with("/ajax/uncledatoolsbyajax.php") {
+            return (
+                200,
+                "text/html",
+                br#"<a href="magnet:?xt=urn:btih:NEW707&dn=NEW-707">3.50GB</a>"#.to_vec(),
+            );
+        }
+        (404, "text/plain", b"not found".to_vec())
+    })
+    .await;
+
+    let dir = tempfile::tempdir().unwrap();
+    for num in 1..=6 {
+        jav_core::files::write_film(
+            dir.path(),
+            &jav_core::FilmData {
+                title: format!("OLD-10{num} Existing"),
+                magnet_links: vec![],
+                category: vec![],
+                actress: vec![],
+                release_date: None,
+                tags: vec![],
+                hot_score: None,
+            },
+        )
+        .unwrap();
+    }
+
+    let mut options = base_options(server.base_url.clone(), dir.path().to_path_buf());
+    options.skip_existing = true;
+    options.limit = 1;
+    options.skip_images = true;
+
+    let (tx, _rx) = mpsc::unbounded_channel();
+    let summary = crawl(options, CancellationToken::new(), tx).await.unwrap();
+    assert_eq!(summary.saved, 1);
+    assert_eq!(summary.skipped, 6);
+
+    let films = read_films(dir.path()).unwrap();
+    assert!(films.iter().any(|f| f.title.starts_with("NEW-707")));
+}

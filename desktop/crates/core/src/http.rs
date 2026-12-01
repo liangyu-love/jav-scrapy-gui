@@ -96,14 +96,41 @@ impl HttpClient {
         referer: &str,
         cancel: &CancellationToken,
     ) -> Result<bool> {
-        if path.exists() {
+        if path.metadata().map(|meta| meta.len() > 0).unwrap_or(false) {
             return Ok(false);
         }
         if let Some(parent) = path.parent() {
             tokio::fs::create_dir_all(parent).await?;
         }
         let bytes = self.request_with_referer(url, referer, cancel).await?;
-        tokio::fs::write(path, bytes).await?;
+        if bytes.is_empty() {
+            return Err(Error::message(format!("封面内容为空: {url}")));
+        }
+        let seq = AGENT_INDEX.fetch_add(1, Ordering::Relaxed);
+        let file_name = path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .unwrap_or("poster.jpg");
+        let tmp_path = path
+            .parent()
+            .unwrap_or_else(|| Path::new("."))
+            .join(format!(".{file_name}.tmp.{}.{seq}", std::process::id()));
+        if let Err(error) = tokio::fs::write(&tmp_path, &bytes).await {
+            let _ = tokio::fs::remove_file(&tmp_path).await;
+            return Err(error.into());
+        }
+        if let Err(rename_err) = tokio::fs::rename(&tmp_path, path).await {
+            if path.exists() {
+                let _ = tokio::fs::remove_file(path).await;
+                if let Err(second_err) = tokio::fs::rename(&tmp_path, path).await {
+                    let _ = tokio::fs::remove_file(&tmp_path).await;
+                    return Err(second_err.into());
+                }
+            } else {
+                let _ = tokio::fs::remove_file(&tmp_path).await;
+                return Err(rename_err.into());
+            }
+        }
         Ok(true)
     }
 

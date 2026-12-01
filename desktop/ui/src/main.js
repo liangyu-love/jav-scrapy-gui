@@ -130,6 +130,13 @@ const resultsMessage = document.getElementById('resultsMessage');
 const emptyChooseDir = document.getElementById('emptyChooseDir');
 const emptyGoCrawler = document.getElementById('emptyGoCrawler');
 const resultsList = document.getElementById('resultsList');
+const libraryScroll = document.getElementById('libraryScroll');
+const libraryCrawlRibbon = document.getElementById('libraryCrawlRibbon');
+const ribbonHeadline = document.getElementById('ribbonHeadline');
+const ribbonMeta = document.getElementById('ribbonMeta');
+const ribbonProgressBar = document.getElementById('ribbonProgressBar');
+const ribbonOpenLog = document.getElementById('ribbonOpenLog');
+const ribbonStopBtn = document.getElementById('ribbonStopBtn');
 
 /* Foolproof Grabber View */
 const form = document.getElementById('crawlForm');
@@ -139,6 +146,14 @@ const envMirrorDot = document.getElementById('envMirrorDot');
 const envMirrorText = document.getElementById('envMirrorText');
 const envBrowserDot = document.getElementById('envBrowserDot');
 const envBrowserText = document.getElementById('envBrowserText');
+const step1Label = document.getElementById('step1Label');
+const inputModeButtons = document.querySelectorAll('.input-mode-btn[data-input-mode]');
+const searchModePane = document.getElementById('searchModePane');
+const batchCodesPane = document.getElementById('batchCodesPane');
+const batchCodesInput = document.getElementById('batchCodes');
+const batchCodesMeta = document.getElementById('batchCodesMeta');
+const clearBatchCodesBtn = document.getElementById('clearBatchCodes');
+const qtyStep = document.getElementById('qtyStep');
 const limitInput = document.getElementById('limit');
 const qtyPills = document.querySelectorAll('.qty-pill[data-qty]');
 const modeCards = document.querySelectorAll('.mode-card[data-mode]');
@@ -153,7 +168,13 @@ const liveFeedback = document.getElementById('liveFeedback');
 const liveHeadline = document.getElementById('liveHeadline');
 const progressLabel = document.getElementById('progressLabel');
 const progressBar = document.getElementById('progressBar');
+const metricSaved = document.getElementById('metricSaved');
+const metricSkipped = document.getElementById('metricSkipped');
+const metricFailed = document.getElementById('metricFailed');
+const metricEtaWrap = document.getElementById('metricEtaWrap');
+const metricEta = document.getElementById('metricEta');
 const liveStatsText = document.getElementById('liveStatsText');
+const watchInLibraryBtn = document.getElementById('watchInLibraryBtn');
 const openLogFromFeedback = document.getElementById('openLogFromFeedback');
 const commandPreview = document.getElementById('commandPreview');
 const copyCommandBtn = document.getElementById('copyCommandBtn');
@@ -211,31 +232,42 @@ let activePrefixFilter = null;
 let activeCategoryFilter = null;
 let activeSort = 'default';
 let activeCrawlSort = 'latest';
+let activeInputMode = 'search';
 let activeDetailIndex = -1;
 let activeDetailItem = null;
 
 let logEntries = [];
 let activeLogFilter = 'all';
 let isJobRunning = false;
+let currentJobKind = null;
 let currentRunLabel = '空闲';
+let activeCrawlOutputDir = '';
+let liveRefreshTimer = null;
+let loadResultsSeq = 0;
+const recentSavedCodes = new Set();
 let stats = {
   target: 0,
   success: 0,
+  skipped: 0,
+  failed: 0,
   errors: 0,
+  etaSecs: null,
+  page: 1,
+  phase: 'idle',
+  hasStructuredProgress: false,
 };
 
 const optionMap = [
-  ['limit', '--limit'],
   ['parallel', '--parallel'],
   ['delay', '--delay'],
   ['proxy', '--proxy'],
-  ['search', '--search'],
   ['base', '--base'],
   ['output', '--output'],
   ['cookies', '--cookies'],
 ];
 
 const flagMap = [
+  ['skipExisting', '--skip-existing'],
   ['cloudflare', '--cloudflare'],
   ['nomag', '--nomag'],
   ['allmag', '--allmag'],
@@ -273,6 +305,31 @@ function largestMagnet(item) {
 function quoteArg(arg) {
   if (!/\s/.test(arg)) return arg;
   return `"${arg.replace(/"/g, '\\"')}"`;
+}
+function parseBatchCodes(raw) {
+  const seen = new Set();
+  const out = [];
+  for (const token of String(raw || '').split(/[\s,;，；、|]+/)) {
+    const cleaned = token.trim().replace(/^["'[\]()]+|["'[\]()]+$/g, '');
+    if (!cleaned) continue;
+    const upper = cleaned.toUpperCase();
+    if (!seen.has(upper)) {
+      seen.add(upper);
+      out.push(upper);
+    }
+  }
+  return out;
+}
+function formatEta(secs) {
+  if (secs == null || !Number.isFinite(secs)) return '';
+  if (secs <= 0) return '即将完成';
+  if (secs < 60) return `约 ${secs} 秒`;
+  const mins = Math.floor(secs / 60);
+  const rem = secs % 60;
+  return rem > 0 ? `约 ${mins} 分 ${rem} 秒` : `约 ${mins} 分钟`;
+}
+function normalizeDirPath(p) {
+  return String(p || '').trim().replace(/[\\/]+$/, '');
 }
 
 function showToast(message, type = 'info') {
@@ -329,8 +386,45 @@ function closeLogDrawer() {
 }
 statusPillBtn.addEventListener('click', openLogDrawer);
 openLogFromFeedback.addEventListener('click', openLogDrawer);
+ribbonOpenLog.addEventListener('click', openLogDrawer);
 closeLogDrawerBtn.addEventListener('click', closeLogDrawer);
 logBackdrop.addEventListener('click', closeLogDrawer);
+
+/* ═══ Input Mode Switch (Search / Actress vs Batch Codes) ═══ */
+function setInputMode(mode) {
+  activeInputMode = mode === 'codes' ? 'codes' : 'search';
+  inputModeButtons.forEach((btn) =>
+    btn.classList.toggle('active', btn.dataset.inputMode === activeInputMode),
+  );
+  const isCodes = activeInputMode === 'codes';
+  searchModePane.hidden = isCodes;
+  batchCodesPane.hidden = !isCodes;
+  qtyStep.classList.toggle('is-muted', isCodes);
+  step1Label.innerHTML = isCodes
+    ? '粘贴番号清单<span>（批量直达抓取，自动去重）</span>'
+    : '想抓什么？<span>（输入演员名自动匹配专属主页；留空抓最新）</span>';
+  updateBatchCodesMeta();
+  updatePreview();
+}
+
+function updateBatchCodesMeta() {
+  const codes = parseBatchCodes(batchCodesInput.value);
+  batchCodesMeta.innerHTML = `已识别 <strong>${codes.length}</strong> 个番号 · 优先直达详情页，未命中自动搜索`;
+}
+
+inputModeButtons.forEach((btn) => {
+  btn.addEventListener('click', () => setInputMode(btn.dataset.inputMode));
+});
+batchCodesInput.addEventListener('input', () => {
+  updateBatchCodesMeta();
+  updatePreview();
+});
+clearBatchCodesBtn.addEventListener('click', () => {
+  batchCodesInput.value = '';
+  updateBatchCodesMeta();
+  updatePreview();
+  batchCodesInput.focus();
+});
 
 /* ═══ Quantity Pill Sync ═══ */
 function syncQtyPills() {
@@ -480,6 +574,24 @@ function persistDirs({ outputDir, resultDir }) {
 /* ═══ Command Builder & Preview ═══ */
 function buildArgs() {
   const args = [];
+  if (activeInputMode === 'codes') {
+    const codes = parseBatchCodes(batchCodesInput.value);
+    if (codes.length > 0) {
+      args.push('--codes', codes.join(','));
+    }
+  } else {
+    const search = getValue('search');
+    if (search) args.push('--search', search);
+    const limit = getValue('limit');
+    if (limit) args.push('--limit', limit);
+    if (activeCrawlSort === 'hot') {
+      args.push('--sort', 'hot');
+    }
+    const startPage = Number(getValue('startPage'));
+    if (Number.isFinite(startPage) && startPage > 1) {
+      args.push('--start-page', String(Math.floor(startPage)));
+    }
+  }
   for (const [id, flag] of optionMap) {
     const value = getValue(id);
     if (value) args.push(flag, value);
@@ -487,9 +599,6 @@ function buildArgs() {
   const timeoutSeconds = Number(getValue('timeout'));
   if (Number.isFinite(timeoutSeconds) && timeoutSeconds > 0) {
     args.push('--timeout', String(Math.round(timeoutSeconds * 1000)));
-  }
-  if (activeCrawlSort === 'hot') {
-    args.push('--sort', 'hot');
   }
   for (const [id, flag] of flagMap) {
     if (getChecked(id)) args.push(flag);
@@ -527,8 +636,9 @@ outputInput.addEventListener('change', () => persistDirs({ outputDir: outputInpu
 copyCommandBtn.addEventListener('click', () => copyText(commandPreview.value, '已复制命令'));
 
 /* ═══ Job Lifecycle ═══ */
-function setRunning(running, label) {
+function setRunning(running, label, jobKind = currentJobKind) {
   isJobRunning = running;
+  currentJobKind = running ? jobKind : null;
   currentRunLabel = label;
   runState.textContent = label;
   runDot.className = `status-dot ${running ? 'running' : 'idle'}`;
@@ -542,8 +652,38 @@ function setRunning(running, label) {
   if (running) {
     liveFeedback.hidden = false;
   }
+  libraryCrawlRibbon.hidden = !(running && currentJobKind === 'crawl');
   updateSheetSubtitle();
+  updateDashboard();
 }
+
+function scheduleLiveLibraryRefresh() {
+  if (!hasTauri) return;
+  const crawlDir = normalizeDirPath(activeCrawlOutputDir);
+  const currentLibDir = normalizeDirPath(resultDirInput.value);
+  if (crawlDir && currentLibDir && crawlDir !== currentLibDir) {
+    return;
+  }
+  if (crawlDir && !currentLibDir) {
+    resultDirInput.value = crawlDir;
+    persistDirs({ resultDir: crawlDir });
+  }
+  if (liveRefreshTimer) return;
+  liveRefreshTimer = setTimeout(async () => {
+    liveRefreshTimer = null;
+    await loadResults({ silent: true, preserveState: true });
+  }, 1100);
+}
+
+watchInLibraryBtn.addEventListener('click', async () => {
+  const dir = activeCrawlOutputDir || getValue('output');
+  if (dir) {
+    resultDirInput.value = dir;
+    persistDirs({ resultDir: dir });
+  }
+  switchView('library');
+  await loadResults({ silent: true, preserveState: true });
+});
 
 async function runAction(action, args = []) {
   const result =
@@ -563,19 +703,46 @@ async function runAction(action, args = []) {
 }
 
 startCrawlButton.addEventListener('click', async () => {
+  if (activeInputMode === 'codes') {
+    const codes = parseBatchCodes(batchCodesInput.value);
+    if (codes.length === 0) {
+      showToast('请先在批量清单里粘贴至少 1 个番号', 'warn');
+      batchCodesInput.focus();
+      return;
+    }
+  }
   const args = buildArgs();
-  stats = { target: Number(getValue('limit')) || 0, success: 0, errors: 0 };
-  liveHeadline.textContent = '正在连接站点并准备抓取...';
-  updateDashboard();
-  setRunning(true, '抓取中');
+  const initialTarget =
+    activeInputMode === 'codes'
+      ? parseBatchCodes(batchCodesInput.value).length
+      : Number(getValue('limit')) || 0;
+  activeCrawlOutputDir = getValue('output');
+  recentSavedCodes.clear();
+  stats = {
+    target: initialTarget,
+    success: 0,
+    skipped: 0,
+    failed: 0,
+    errors: 0,
+    etaSecs: null,
+    page: Math.max(1, Number(getValue('startPage')) || 1),
+    phase: 'starting',
+    hasStructuredProgress: false,
+  };
+  liveHeadline.textContent =
+    activeInputMode === 'codes'
+      ? `正在按批量清单抓取 ${initialTarget} 个番号...`
+      : '正在连接站点并准备抓取...';
+  ribbonHeadline.textContent = liveHeadline.textContent;
+  setRunning(true, '抓取中', 'crawl');
   appendLog('command', ['jav', 'crawl', ...args].map(quoteArg).join(' '), new Date().toLocaleTimeString());
-  showToast('已开始抓取', 'info');
+  showToast('已开始抓取，可点「去片库边抓边看」实时浏览', 'info');
   await runAction('crawl', args);
 });
 
 startUpdateButton.addEventListener('click', async () => {
   liveHeadline.textContent = '正在获取最新防屏蔽地址...';
-  setRunning(true, '更新中');
+  setRunning(true, '更新中', 'update');
   appendLog('command', 'jav update', new Date().toLocaleTimeString());
   showToast('正在更新防屏蔽地址...', 'info');
   await runAction('update');
@@ -589,12 +756,14 @@ async function handleStopJob() {
     showToast(msg, 'warn');
   } else {
     liveHeadline.textContent = '正在安全停止任务...';
+    ribbonHeadline.textContent = '正在安全停止任务...';
     showToast('正在停止任务...', 'info');
   }
 }
 
 stopTaskButton.addEventListener('click', handleStopJob);
 topStopBtn.addEventListener('click', handleStopJob);
+ribbonStopBtn.addEventListener('click', handleStopJob);
 
 chooseOutputButton.addEventListener('click', async () => {
   const selected = await window.javLauncher.selectOutput();
@@ -643,12 +812,56 @@ openResultDirButton.addEventListener('click', async () => {
 });
 
 window.javLauncher.onProcessEvent((event) => {
+  if (event.type === 'progress' && event.progress) {
+    const p = event.progress;
+    stats.hasStructuredProgress = true;
+    stats.success = p.saved ?? stats.success;
+    stats.target = p.target ?? stats.target;
+    stats.skipped = p.skipped ?? stats.skipped;
+    stats.failed = p.failed ?? stats.failed;
+    stats.etaSecs = p.etaSecs ?? null;
+    stats.page = p.page ?? stats.page;
+    stats.phase = p.phase ?? stats.phase;
+    if (p.lastTitle) {
+      liveHeadline.textContent = `已入库：${p.lastTitle}`;
+      ribbonHeadline.textContent = `最新入库：${p.lastTitle}`;
+    } else if (p.phase === 'scanning') {
+      liveHeadline.textContent = `正在扫描第 ${p.page} 页候选影片...`;
+      ribbonHeadline.textContent = `正在扫描第 ${p.page} 页...`;
+    }
+    updateDashboard();
+    return;
+  }
+
+  if (event.type === 'film_saved') {
+    if (event.savedCode) {
+      const code = event.savedCode.toUpperCase();
+      recentSavedCodes.add(code);
+      setTimeout(() => recentSavedCodes.delete(code), 4500);
+    }
+    if (typeof event.savedTotal === 'number') {
+      stats.hasStructuredProgress = true;
+      stats.success = Math.max(stats.success, event.savedTotal);
+      updateDashboard();
+    }
+    scheduleLiveLibraryRefresh();
+    return;
+  }
+
   appendLog(event.type, event.message, event.timestamp);
+  if (event.type === 'stdout' && isJobRunning && event.message?.startsWith('已下载封面:')) {
+    scheduleLiveLibraryRefresh();
+  }
   if (event.message && !['debug'].includes(event.type)) {
     liveHeadline.textContent = event.message;
+    if (isJobRunning) ribbonHeadline.textContent = event.message;
   }
 
   if (['closed', 'error', 'stopped'].includes(event.type)) {
+    if (liveRefreshTimer) {
+      clearTimeout(liveRefreshTimer);
+      liveRefreshTimer = null;
+    }
     setRunning(false, '空闲');
     if (event.type === 'closed') {
       showToast(event.message || '任务已完成', 'success');
@@ -661,17 +874,31 @@ window.javLauncher.onProcessEvent((event) => {
       refreshEnvStatus();
     }
     if (event.jobKind !== 'update' && (event.type === 'closed' || event.type === 'stopped')) {
-      loadResults({ silent: true });
+      const crawlDir = normalizeDirPath(activeCrawlOutputDir);
+      const currentLibDir = normalizeDirPath(resultDirInput.value);
+      const onCrawlerTab = views.crawler.classList.contains('active');
+      if (crawlDir && (!currentLibDir || onCrawlerTab)) {
+        resultDirInput.value = crawlDir;
+        persistDirs({ resultDir: crawlDir });
+      }
+      loadResults({ silent: true, preserveState: true });
     }
   }
 });
 
 /* ═══ Library Loading, Filtering, Sorting & Rendering ═══ */
 async function loadResults(options = {}) {
+  const seq = ++loadResultsSeq;
   const outputDir = resultDirInput.value.trim() || getValue('output');
+  const prevScrollTop = options.preserveState ? libraryScroll.scrollTop : 0;
+  const prevDetailTitle = options.preserveState && activeDetailItem ? activeDetailItem.title : null;
   const result = await window.javLauncher.loadResults(outputDir);
+  if (seq !== loadResultsSeq) return;
 
   if (!result.ok) {
+    if (options.preserveState && resultItems.length > 0) {
+      return;
+    }
     resultItems = [];
     currentFiltered = [];
     buildActressFilter();
@@ -688,14 +915,29 @@ async function loadResults(options = {}) {
   resultItems = result.items || [];
   resultDirInput.value = result.outputDir || outputDir;
   persistDirs({ resultDir: resultDirInput.value });
-  activeActressFilter = null;
-  activePrefixFilter = null;
-  activeCategoryFilter = null;
-  heroIndex = 0;
+  if (!options.preserveState) {
+    activeActressFilter = null;
+    activePrefixFilter = null;
+    activeCategoryFilter = null;
+    heroIndex = 0;
+  }
   buildActressFilter();
   updateScopeCounts();
   updateDashboard();
   renderResults();
+  if (options.preserveState) {
+    libraryScroll.scrollTop = prevScrollTop;
+    if (prevDetailTitle && detailModal.classList.contains('open')) {
+      const nextIdx = currentFiltered.findIndex((item) => item.title === prevDetailTitle);
+      if (nextIdx >= 0) {
+        activeDetailIndex = nextIdx;
+        activeDetailItem = currentFiltered[nextIdx];
+        detailIndexLabel.textContent = `${nextIdx + 1} / ${currentFiltered.length}`;
+        detailPrevBtn.disabled = nextIdx <= 0;
+        detailNextBtn.disabled = nextIdx >= currentFiltered.length - 1;
+      }
+    }
+  }
   if (!options.silent) {
     showToast(`已载入 ${resultItems.length} 部影片`, 'success');
   }
@@ -970,6 +1212,7 @@ personClearBtn.addEventListener('click', () => {
 personExportBtn.addEventListener('click', () => exportMagnetsButton.click());
 personCrawlMore.addEventListener('click', () => {
   if (!activeActressFilter) return;
+  setInputMode('search');
   document.getElementById('search').value = activeActressFilter;
   activeCrawlSort = 'hot';
   crawlSortButtons.forEach((item) => item.classList.toggle('active', item.dataset.crawlSort === 'hot'));
@@ -1063,7 +1306,8 @@ function mountPosterImage(container, url, alt, code, { lazy = true } = {}) {
 function createResultCard(item, idx) {
   const query = resultSearchInput.value.trim();
   const card = document.createElement('article');
-  card.className = 'result-card';
+  const isJustSaved = Boolean(item.code && recentSavedCodes.has(item.code.toUpperCase()));
+  card.className = isJustSaved ? 'result-card card-just-saved' : 'result-card';
   card.tabIndex = 0;
 
   const posterWrap = document.createElement('div');
@@ -1779,10 +2023,12 @@ function updateStatsFromLog(entry) {
   ) {
     stats.errors += 1;
   }
-  const targetMatch = message.match(/目标抓取数量:\s*(\d+)/);
-  if (targetMatch) stats.target = Number(targetMatch[1]) || stats.target;
-  const successMatches = message.match(/已抓取|已处理:/g);
-  if (successMatches) stats.success += successMatches.length;
+  if (!stats.hasStructuredProgress) {
+    const targetMatch = message.match(/目标抓取数量:\s*(\d+)/);
+    if (targetMatch) stats.target = Number(targetMatch[1]) || stats.target;
+    const successMatches = message.match(/已抓取|已处理:/g);
+    if (successMatches) stats.success += successMatches.length;
+  }
   updateDashboard();
 }
 
@@ -1792,30 +2038,62 @@ function updateDashboard(visibleCount = null) {
   resultCount.textContent = String(visibleCount ?? totalResults);
   magnetCount.textContent = String(totalMagnets);
 
-  navErrorBadge.textContent = String(stats.errors);
-  navErrorBadge.hidden = stats.errors === 0;
+  const errorTotal = Math.max(stats.errors, stats.failed || 0);
+  navErrorBadge.textContent = String(errorTotal);
+  navErrorBadge.hidden = errorTotal === 0;
 
   const target = stats.target || 0;
-  const completed = stats.success;
+  const completed = stats.success || 0;
+  const skipped = stats.skipped || 0;
   let percent = 0;
   let shortProgress = '';
+  let indeterminate = false;
 
   if (isJobRunning) {
     if (target > 0) {
       percent = Math.min(100, Math.round((completed / target) * 100));
       shortProgress = `${Math.min(completed, target)}/${target}`;
     } else {
+      indeterminate = true;
       percent = completed > 0 ? 100 : 18;
       shortProgress = `已采 ${completed}`;
     }
-  } else if (completed > 0) {
+  } else if (completed > 0 || skipped > 0) {
     percent = target > 0 ? Math.min(100, Math.round((completed / target) * 100)) : 100;
     shortProgress = target > 0 ? `${Math.min(completed, target)}/${target}` : `${completed} 部`;
   }
 
   statusSub.textContent = shortProgress;
   statusSub.hidden = !isJobRunning || !shortProgress;
+
+  progressBar.classList.toggle('is-indeterminate', indeterminate);
+  ribbonProgressBar.classList.toggle('is-indeterminate', indeterminate);
   progressBar.style.width = `${percent}%`;
-  progressLabel.textContent = target > 0 ? `${Math.min(completed, target)} / ${target} (${percent}%)` : `${completed} 部`;
-  liveStatsText.textContent = `已写入 ${completed} 部 · 错误 ${stats.errors}`;
+  ribbonProgressBar.style.width = `${percent}%`;
+
+  const etaText = isJobRunning ? formatEta(stats.etaSecs) : '';
+  if (!isJobRunning && target === 0 && completed === 0 && skipped > 0) {
+    progressLabel.textContent = `全部已存在 (${skipped} 跳过)`;
+  } else {
+    progressLabel.textContent =
+      target > 0 ? `${Math.min(completed, target)} / ${target} (${percent}%)` : `${completed} 部`;
+  }
+  metricSaved.textContent = String(completed);
+  metricSkipped.textContent = String(skipped);
+  metricFailed.textContent = String(errorTotal);
+  metricEtaWrap.hidden = !etaText;
+  if (etaText) metricEta.textContent = etaText;
+
+  const parts = [`已写入 ${completed} 部`];
+  if (skipped > 0) parts.push(`已跳过 ${skipped}`);
+  if (errorTotal > 0) parts.push(`错误 ${errorTotal}`);
+  if (etaText) parts.push(`剩余 ${etaText}`);
+  liveStatsText.textContent = parts.join(' · ');
+
+  const ribbonParts = [
+    target > 0 ? `已入库 ${Math.min(completed, target)} / ${target} (${percent}%)` : `已入库 ${completed} 部`,
+  ];
+  if (skipped > 0) ribbonParts.push(`跳过 ${skipped}`);
+  if (etaText) ribbonParts.push(etaText);
+  ribbonMeta.textContent = ribbonParts.join(' · ');
 }

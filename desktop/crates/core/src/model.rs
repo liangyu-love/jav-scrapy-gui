@@ -110,12 +110,42 @@ impl LogLevel {
     }
 }
 
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct CrawlProgress {
+    pub saved: u64,
+    pub target: u64,
+    pub skipped: u64,
+    pub failed: u64,
+    pub in_flight: usize,
+    pub page: u32,
+    pub elapsed_secs: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub eta_secs: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub last_title: Option<String>,
+    pub phase: String,
+}
+
 #[derive(Debug, Clone)]
 pub enum EngineEvent {
-    Log { level: LogLevel, message: String },
-    Finished { saved: u64 },
+    Log {
+        level: LogLevel,
+        message: String,
+    },
+    Progress(CrawlProgress),
+    FilmSaved {
+        title: String,
+        code: Option<String>,
+        saved: u64,
+    },
+    Finished {
+        saved: u64,
+    },
     Cancelled,
-    Failed { message: String },
+    Failed {
+        message: String,
+    },
 }
 
 #[cfg(test)]

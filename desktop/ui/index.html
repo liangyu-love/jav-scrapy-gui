@@ -107,6 +107,26 @@
           </div>
 
           <div class="library-scroll" id="libraryScroll">
+            <!-- Live Crawl Progress Ribbon (shown while a crawl job is running so user can watch cards stream in) -->
+            <section class="library-live-ribbon" id="libraryCrawlRibbon" hidden>
+              <div class="ribbon-main">
+                <span class="status-dot running"></span>
+                <div class="ribbon-text">
+                  <div class="ribbon-top-line">
+                    <strong id="ribbonHeadline">正在抓取新影片...</strong>
+                    <span class="ribbon-meta" id="ribbonMeta">已入库 0 · 跳过 0</span>
+                  </div>
+                  <div class="progress-track ribbon-track">
+                    <div id="ribbonProgressBar" class="progress-bar"></div>
+                  </div>
+                </div>
+              </div>
+              <div class="ribbon-actions">
+                <button id="ribbonOpenLog" class="btn-secondary btn-xs" type="button">日志</button>
+                <button id="ribbonStopBtn" class="btn-danger-pill btn-xs" type="button">停止</button>
+              </div>
+            </section>
+
             <!-- Instant Search Match Strip (Matched Actresses & Code Series) -->
             <section class="search-matches" id="searchMatches" hidden></section>
 
@@ -257,11 +277,18 @@
               <div class="grabber-card">
                 <!-- Step 1: What to grab -->
                 <div class="simple-step">
-                  <div class="step-label">
-                    <span class="step-num">1</span>
-                    <label for="search">想抓什么？<span>（输入演员名自动匹配专属主页；留空抓最新）</span></label>
+                  <div class="step-label step-label-between">
+                    <div class="step-label-left">
+                      <span class="step-num">1</span>
+                      <label for="search" id="step1Label">想抓什么？<span>（输入演员名自动匹配专属主页；留空抓最新）</span></label>
+                    </div>
+                    <div class="input-mode-switch" role="group" aria-label="抓取目标方式">
+                      <button class="input-mode-btn active" type="button" data-input-mode="search">关键词 / 演员</button>
+                      <button class="input-mode-btn" type="button" data-input-mode="codes">批量番号清单</button>
+                    </div>
                   </div>
-                  <div class="search-sort-row">
+
+                  <div class="search-sort-row" id="searchModePane">
                     <div class="big-input-wrap">
                       <span class="big-input-ico" data-icon="search"></span>
                       <input id="search" type="text" placeholder="输入演员名、番号或关键词，例如：七沢みあ、MIDE...">
@@ -271,10 +298,23 @@
                       <button class="crawl-sort-btn" type="button" data-crawl-sort="hot">按热度</button>
                     </div>
                   </div>
+
+                  <div class="batch-codes-pane" id="batchCodesPane" hidden>
+                    <textarea
+                      id="batchCodes"
+                      class="batch-codes-input"
+                      rows="4"
+                      placeholder="粘贴番号清单（每行一个，或用逗号 / 空格分隔），例如：&#10;SSIS-001&#10;MIDE-949, IPX-811"
+                    ></textarea>
+                    <div class="batch-codes-foot">
+                      <span id="batchCodesMeta" class="batch-codes-meta">已识别 <strong>0</strong> 个番号 · 优先直达详情页，未命中自动搜索</span>
+                      <button id="clearBatchCodes" class="text-btn" type="button">清空清单</button>
+                    </div>
+                  </div>
                 </div>
 
                 <!-- Step 2: How many -->
-                <div class="simple-step">
+                <div class="simple-step" id="qtyStep">
                   <div class="step-label">
                     <span class="step-num">2</span>
                     <label for="limit">抓多少部？</label>
@@ -348,6 +388,11 @@
 
                 <!-- Everyday Quick Toggles -->
                 <div class="quick-toggles">
+                  <label class="inline-toggle" for="skipExisting">
+                    <input id="skipExisting" type="checkbox" class="toggle-input" checked>
+                    <span class="toggle-track"></span>
+                    <span>跳过片库已有作品（增量续抓）</span>
+                  </label>
                   <label class="inline-toggle" for="nomag">
                     <input id="nomag" type="checkbox" class="toggle-input" checked>
                     <span class="toggle-track"></span>
@@ -386,9 +431,18 @@
                     <div class="progress-track">
                       <div id="progressBar" class="progress-bar"></div>
                     </div>
+                    <div class="live-metrics" id="liveMetrics">
+                      <span class="metric-pill">已入库 <strong id="metricSaved">0</strong></span>
+                      <span class="metric-pill">已跳过 <strong id="metricSkipped">0</strong></span>
+                      <span class="metric-pill">错误 <strong id="metricFailed">0</strong></span>
+                      <span class="metric-pill" id="metricEtaWrap" hidden>预计剩余 <strong id="metricEta">--</strong></span>
+                    </div>
                     <div class="live-feedback-foot">
-                      <span id="liveStatsText">已写入 0 部 · 错误 0</span>
-                      <button id="openLogFromFeedback" class="text-btn" type="button">查看详细日志</button>
+                      <span id="liveStatsText">已写入 0 部 · 跳过 0 · 错误 0</span>
+                      <div class="live-feedback-actions">
+                        <button id="watchInLibraryBtn" class="text-btn accent" type="button">去片库边抓边看</button>
+                        <button id="openLogFromFeedback" class="text-btn" type="button">查看详细日志</button>
+                      </div>
                     </div>
                   </div>
                 </div>
@@ -408,7 +462,7 @@
                 </summary>
 
                 <div class="advanced-body">
-                  <div class="adv-grid-3">
+                  <div class="adv-grid-4">
                     <div class="field">
                       <label for="parallel">并发数</label>
                       <input id="parallel" type="number" min="1" value="2" placeholder="2">
@@ -420,6 +474,10 @@
                     <div class="field">
                       <label for="delay">翻页延迟（秒）</label>
                       <input id="delay" type="number" min="0" step="0.5" value="2" placeholder="2">
+                    </div>
+                    <div class="field">
+                      <label for="startPage">起始页码</label>
+                      <input id="startPage" type="number" min="1" value="1" placeholder="1">
                     </div>
                   </div>
 

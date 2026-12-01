@@ -114,6 +114,7 @@ where
                     println!("{message}");
                 }
             }
+            EngineEvent::Progress(_) | EngineEvent::FilmSaved { .. } => {}
             EngineEvent::Failed { message } => eprintln!("{message}"),
             EngineEvent::Cancelled => println!("任务已停止"),
             EngineEvent::Finished { .. } => {}

@@ -29,6 +29,9 @@ pub struct CrawlOptions {
     pub strict_ssl: bool,
     pub debug: bool,
     pub sort: CrawlSort,
+    pub skip_existing: bool,
+    pub start_page: u32,
+    pub codes: Vec<String>,
     pub retry_count: u32,
     pub retry_delay_ms: u64,
 }
@@ -53,6 +56,9 @@ impl Default for CrawlOptions {
             strict_ssl: true,
             debug: false,
             sort: CrawlSort::Latest,
+            skip_existing: false,
+            start_page: 1,
+            codes: Vec::new(),
             retry_count: DEFAULT_RETRY_COUNT,
             retry_delay_ms: DEFAULT_RETRY_DELAY_MS,
         }
@@ -109,6 +115,15 @@ pub struct CrawlArgs {
     /// 抓取排序方式: latest(默认最新) 或 hot(按热度优先)
     #[arg(long)]
     pub sort: Option<String>,
+    /// 跳过目标目录 filmData.json 中已存在的作品（增量续抓）
+    #[arg(long = "skip-existing", action = ArgAction::SetTrue)]
+    pub skip_existing: bool,
+    /// 指定列表起始页码，默认值：1
+    #[arg(long = "start-page", default_value_t = 1)]
+    pub start_page: u32,
+    /// 批量指定番号列表（逗号/空格/换行分隔），例如: "SSIS-001,MIDE-949"
+    #[arg(long)]
+    pub codes: Option<String>,
 }
 
 pub fn parse_crawl_args<I, T>(args: I) -> Result<CrawlArgs, String>
@@ -170,6 +185,13 @@ pub fn options_from_parts(
         Some("hot") | Some("popular") => CrawlSort::Hot,
         _ => CrawlSort::Latest,
     };
+    options.skip_existing = args.skip_existing;
+    options.start_page = args.start_page.max(1);
+    options.codes = args
+        .codes
+        .as_deref()
+        .map(parse_code_list)
+        .unwrap_or_default();
 
     if let Some(base) = args
         .base
@@ -235,6 +257,32 @@ pub fn search_star_url(base: &str, name: &str) -> String {
     let origin = origin_for(base);
     let encoded = urlencoding_path(name.trim());
     format!("{origin}/searchstar/{encoded}")
+}
+
+pub fn direct_film_url(base: &str, code: &str) -> String {
+    let origin = origin_for(base);
+    let encoded = urlencoding_path(code.trim());
+    format!("{origin}/{encoded}")
+}
+
+pub fn parse_code_list(raw: &str) -> Vec<String> {
+    let mut seen = std::collections::HashSet::new();
+    let mut out = Vec::new();
+    for token in raw.split(|ch: char| {
+        ch.is_whitespace() || matches!(ch, ',' | ';' | '，' | '；' | '、' | '|')
+    }) {
+        let cleaned = token.trim().trim_matches(|ch: char| {
+            matches!(ch, '"' | '\'' | '[' | ']' | '(' | ')')
+        });
+        if cleaned.is_empty() {
+            continue;
+        }
+        let upper = cleaned.to_ascii_uppercase();
+        if seen.insert(upper.clone()) {
+            out.push(upper);
+        }
+    }
+    out
 }
 
 pub fn referer_for(base: &str) -> String {
@@ -386,5 +434,28 @@ mod tests {
         assert_eq!(args.timeout, Some(15000));
         assert!(args.nomag);
         assert_eq!(args.proxy.as_deref(), Some("socks5://127.0.0.1:1080"));
+    }
+
+    #[test]
+    fn parses_incremental_and_batch_code_options() {
+        let args = parse_crawl_args([
+            "--skip-existing",
+            "--start-page",
+            "3",
+            "--codes",
+            "ssis-001, MIDE-949\nipx-811；SSIS-001",
+        ])
+        .unwrap();
+        let options = options_from_parts(args, None, &[]);
+        assert!(options.skip_existing);
+        assert_eq!(options.start_page, 3);
+        assert_eq!(
+            options.codes,
+            vec!["SSIS-001".to_string(), "MIDE-949".to_string(), "IPX-811".to_string()]
+        );
+        assert_eq!(
+            direct_film_url("https://www.busjav.casa/star/abc", "MIDE-949"),
+            "https://www.busjav.casa/MIDE-949"
+        );
     }
 }

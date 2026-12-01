@@ -2,7 +2,7 @@ use std::path::PathBuf;
 
 use jav_core::{
     browser_missing_message, crawl, find_browser, load_gallery, parse_crawl_args, prepare_crawl,
-    prepare_update, update_antiblock, EngineEvent, LogLevel,
+    prepare_update, update_antiblock, CrawlProgress, EngineEvent, LogLevel,
 };
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter, Manager, State};
@@ -118,6 +118,12 @@ struct ProcessEvent {
     timestamp: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     job_kind: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    progress: Option<CrawlProgress>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    saved_code: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    saved_total: Option<u64>,
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -396,6 +402,34 @@ fn emit_engine(app: &AppHandle, job_kind: &'static str, debug: bool, event: Engi
             };
             emit_message(app, kind, message, Some(job_kind));
         }
+        EngineEvent::Progress(progress) => {
+            let _ = app.emit(
+                "process-event",
+                ProcessEvent {
+                    kind: "progress".to_string(),
+                    message: progress.last_title.clone().unwrap_or_default(),
+                    timestamp: chrono::Local::now().format("%H:%M:%S").to_string(),
+                    job_kind: Some(job_kind.to_string()),
+                    progress: Some(progress),
+                    saved_code: None,
+                    saved_total: None,
+                },
+            );
+        }
+        EngineEvent::FilmSaved { title, code, saved } => {
+            let _ = app.emit(
+                "process-event",
+                ProcessEvent {
+                    kind: "film_saved".to_string(),
+                    message: title,
+                    timestamp: chrono::Local::now().format("%H:%M:%S").to_string(),
+                    job_kind: Some(job_kind.to_string()),
+                    progress: None,
+                    saved_code: code,
+                    saved_total: Some(saved),
+                },
+            );
+        }
         EngineEvent::Failed { message } => emit_message(app, "error", message, Some(job_kind)),
         EngineEvent::Cancelled => emit_message(app, "stopped", "任务已停止", Some(job_kind)),
         EngineEvent::Finished { saved } => {
@@ -422,6 +456,9 @@ fn emit_message(
             message: message.into(),
             timestamp: chrono::Local::now().format("%H:%M:%S").to_string(),
             job_kind: job_kind.map(str::to_string),
+            progress: None,
+            saved_code: None,
+            saved_total: None,
         },
     );
 }

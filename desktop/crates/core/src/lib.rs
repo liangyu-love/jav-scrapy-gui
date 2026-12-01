@@ -14,10 +14,11 @@ pub mod proxy;
 pub mod results;
 
 pub use cloudflare::{browser_missing_message, find_browser};
-pub use config::{parse_crawl_args, CrawlArgs, CrawlOptions};
+pub use config::{parse_code_list, parse_crawl_args, CrawlArgs, CrawlOptions};
 pub use error::{Error, Result};
 pub use model::{
-    stage_limits, CrawlSort, EngineEvent, FilmData, LogLevel, MagnetLink, Metadata, StageLimits,
+    stage_limits, CrawlProgress, CrawlSort, EngineEvent, FilmData, LogLevel, MagnetLink, Metadata,
+    StageLimits,
 };
 pub use pipeline::{crawl, prepare_crawl, prepare_update, update_antiblock, CrawlSummary};
 pub use results::{load_gallery, Gallery, GalleryItem};
