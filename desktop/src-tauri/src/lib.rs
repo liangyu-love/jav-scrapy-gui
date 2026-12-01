@@ -1,16 +1,31 @@
 use std::path::PathBuf;
 
 use jav_core::{
-    browser_missing_message, crawl, find_browser, load_gallery, parse_crawl_args, prepare_crawl,
-    prepare_update, update_antiblock, CrawlProgress, EngineEvent, LogLevel,
+    browser_missing_message, crawl, delete_films, find_browser, load_gallery, parse_crawl_args,
+    prepare_crawl, prepare_update, push_magnets, repair_posters, test_downloader,
+    update_antiblock, update_film_flags, CrawlArgs, CrawlProgress, DownloaderConfig, EngineEvent,
+    LogLevel,
 };
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter, Manager, State};
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
+struct ActiveJob {
+    token: CancellationToken,
+    writing_dir: Option<PathBuf>,
+}
+
 struct JobState {
-    slot: std::sync::Mutex<Option<CancellationToken>>,
+    slot: std::sync::Mutex<Option<ActiveJob>>,
+}
+
+struct SettingsLock(std::sync::Mutex<()>);
+
+impl Default for SettingsLock {
+    fn default() -> Self {
+        Self(std::sync::Mutex::new(()))
+    }
 }
 
 impl Default for JobState {
@@ -22,14 +37,30 @@ impl Default for JobState {
 }
 
 impl JobState {
-    fn try_begin(&self) -> Result<CancellationToken, String> {
+    fn try_begin(&self, writing_dir: Option<PathBuf>) -> Result<CancellationToken, String> {
         let mut slot = self.slot.lock().expect("job lock");
         if slot.is_some() {
             return Err("已有任务正在运行，请先停止或等待完成".into());
         }
         let token = CancellationToken::new();
-        *slot = Some(token.clone());
+        *slot = Some(ActiveJob {
+            token: token.clone(),
+            writing_dir,
+        });
         Ok(token)
+    }
+
+    fn is_writing_dir(&self, dir: &std::path::Path) -> bool {
+        let slot = self.slot.lock().expect("job lock");
+        let Some(active) = slot.as_ref() else {
+            return false;
+        };
+        let Some(writing) = active.writing_dir.as_ref() else {
+            return false;
+        };
+        let a = std::fs::canonicalize(writing).unwrap_or_else(|_| writing.clone());
+        let b = std::fs::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf());
+        a == b
     }
 
     fn finish(&self) {
@@ -37,8 +68,8 @@ impl JobState {
     }
 
     fn cancel(&self) -> bool {
-        if let Some(token) = self.slot.lock().expect("job lock").as_ref() {
-            token.cancel();
+        if let Some(active) = self.slot.lock().expect("job lock").as_ref() {
+            active.token.cancel();
             true
         } else {
             false
@@ -53,11 +84,15 @@ struct CommandResult {
     #[serde(skip_serializing_if = "Option::is_none")]
     error: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    message: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     canceled: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     already_running: Option<bool>,
     #[serde(rename = "filePath", skip_serializing_if = "Option::is_none")]
     file_path: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    count: Option<usize>,
 }
 
 impl CommandResult {
@@ -65,9 +100,23 @@ impl CommandResult {
         Self {
             ok: true,
             error: None,
+            message: None,
             canceled: None,
             already_running: None,
             file_path: None,
+            count: None,
+        }
+    }
+
+    fn success_message(message: impl Into<String>) -> Self {
+        Self {
+            ok: true,
+            error: None,
+            message: Some(message.into()),
+            canceled: None,
+            already_running: None,
+            file_path: None,
+            count: None,
         }
     }
 
@@ -75,9 +124,11 @@ impl CommandResult {
         Self {
             ok: false,
             error: Some(error.into()),
+            message: None,
             canceled: None,
             already_running: None,
             file_path: None,
+            count: None,
         }
     }
 
@@ -85,19 +136,52 @@ impl CommandResult {
         Self {
             ok: false,
             error: Some(error.into()),
+            message: None,
             canceled: None,
             already_running: Some(true),
             file_path: None,
+            count: None,
         }
     }
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
-struct SavedDirs {
+#[serde(rename_all = "camelCase")]
+struct CrawlHistoryEntry {
+    #[serde(default)]
+    label: String,
+    #[serde(default)]
+    input_mode: String,
+    #[serde(default)]
+    search: String,
+    #[serde(default)]
+    codes: String,
+    #[serde(default)]
+    limit: String,
+    #[serde(default)]
+    sort: String,
+    #[serde(default)]
+    uncensored: bool,
+    #[serde(default)]
+    sub_only: bool,
+    #[serde(default)]
+    output: String,
+    #[serde(default)]
+    timestamp: String,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+struct AppSettings {
     #[serde(default, rename = "jav-gui-output-dir")]
     output_dir: String,
     #[serde(default, rename = "jav-gui-result-dir")]
     result_dir: String,
+    #[serde(default, rename = "recentDirs")]
+    recent_dirs: Vec<String>,
+    #[serde(default, rename = "crawlHistory")]
+    crawl_history: Vec<CrawlHistoryEntry>,
+    #[serde(default)]
+    downloader: DownloaderConfig,
 }
 
 #[derive(Serialize)]
@@ -130,19 +214,28 @@ struct ProcessEvent {
 pub fn run() {
     tauri::Builder::default()
         .manage(JobState::default())
+        .manage(SettingsLock::default())
         .invoke_handler(tauri::generate_handler![
             select_output,
             open_path,
             open_external,
             start_crawl,
             start_update,
+            start_repair_posters,
             stop_job,
             load_results,
+            update_film_state,
+            delete_films_cmd,
             copy_text,
             save_file_dialog,
             write_file,
             load_saved_dirs,
             save_saved_dirs,
+            remove_recent_dir,
+            save_crawl_history,
+            save_downloader_config,
+            test_downloader_cmd,
+            push_to_downloader,
             get_env_status
         ])
         .on_window_event(|window, event| {
@@ -159,6 +252,34 @@ pub fn run() {
 fn settings_file(app: &AppHandle) -> Option<PathBuf> {
     let dir = app.path().app_config_dir().ok()?;
     Some(dir.join("settings.json"))
+}
+
+fn read_settings(app: &AppHandle) -> AppSettings {
+    let Some(path) = settings_file(app) else {
+        return AppSettings::default();
+    };
+    let Ok(raw) = std::fs::read_to_string(path) else {
+        return AppSettings::default();
+    };
+    serde_json::from_str(&raw).unwrap_or_default()
+}
+
+fn write_settings(app: &AppHandle, settings: &AppSettings) -> Result<(), String> {
+    let Some(path) = settings_file(app) else {
+        return Err("无法定位应用配置目录".into());
+    };
+    let json = serde_json::to_string_pretty(settings).map_err(|error| error.to_string())?;
+    jav_core::files::atomic_write_json(&path, &json).map_err(|error| error.to_string())
+}
+
+fn push_recent_dir(list: &mut Vec<String>, dir: &str) {
+    let cleaned = dir.trim().trim_end_matches(['/', '\\']).to_string();
+    if cleaned.is_empty() {
+        return;
+    }
+    list.retain(|item| item.trim_end_matches(['/', '\\']) != cleaned);
+    list.insert(0, cleaned);
+    list.truncate(10);
 }
 
 #[tauri::command]
@@ -178,43 +299,116 @@ fn get_env_status() -> EnvStatus {
 }
 
 #[tauri::command]
-fn load_saved_dirs(app: AppHandle) -> SavedDirs {
-    let Some(path) = settings_file(&app) else {
-        return SavedDirs::default();
-    };
-    let Ok(raw) = std::fs::read_to_string(path) else {
-        return SavedDirs::default();
-    };
-    serde_json::from_str(&raw).unwrap_or_default()
+fn load_saved_dirs(app: AppHandle) -> AppSettings {
+    read_settings(&app)
 }
 
 #[tauri::command]
 fn save_saved_dirs(
     app: AppHandle,
+    lock: State<'_, SettingsLock>,
     output_dir: Option<String>,
     result_dir: Option<String>,
 ) -> CommandResult {
-    let Some(path) = settings_file(&app) else {
-        return CommandResult::fail("无法定位应用配置目录");
-    };
-    if let Some(parent) = path.parent() {
-        if let Err(error) = std::fs::create_dir_all(parent) {
-            return CommandResult::fail(error.to_string());
-        }
-    }
-    let mut current = load_saved_dirs(app);
+    let _guard = lock.0.lock().expect("settings lock");
+    let mut current = read_settings(&app);
     if let Some(output_dir) = output_dir {
-        current.output_dir = output_dir;
+        current.output_dir = output_dir.clone();
+        push_recent_dir(&mut current.recent_dirs, &output_dir);
     }
     if let Some(result_dir) = result_dir {
-        current.result_dir = result_dir;
+        current.result_dir = result_dir.clone();
+        push_recent_dir(&mut current.recent_dirs, &result_dir);
     }
-    match serde_json::to_string_pretty(&current)
-        .map_err(|error| error.to_string())
-        .and_then(|json| std::fs::write(path, json).map_err(|error| error.to_string()))
-    {
+    match write_settings(&app, &current) {
         Ok(()) => CommandResult::success(),
         Err(error) => CommandResult::fail(error),
+    }
+}
+
+#[tauri::command]
+fn remove_recent_dir(
+    app: AppHandle,
+    lock: State<'_, SettingsLock>,
+    dir: String,
+) -> CommandResult {
+    let _guard = lock.0.lock().expect("settings lock");
+    let mut current = read_settings(&app);
+    let cleaned = dir.trim().trim_end_matches(['/', '\\']);
+    current
+        .recent_dirs
+        .retain(|item| item.trim_end_matches(['/', '\\']) != cleaned);
+    match write_settings(&app, &current) {
+        Ok(()) => CommandResult::success(),
+        Err(error) => CommandResult::fail(error),
+    }
+}
+
+#[tauri::command]
+fn save_crawl_history(
+    app: AppHandle,
+    lock: State<'_, SettingsLock>,
+    entry: CrawlHistoryEntry,
+) -> CommandResult {
+    let _guard = lock.0.lock().expect("settings lock");
+    let mut current = read_settings(&app);
+    current.crawl_history.retain(|item| {
+        !(item.input_mode == entry.input_mode
+            && item.search == entry.search
+            && item.codes == entry.codes
+            && item.output == entry.output
+            && item.uncensored == entry.uncensored
+            && item.sub_only == entry.sub_only)
+    });
+    current.crawl_history.insert(0, entry);
+    current.crawl_history.truncate(12);
+    match write_settings(&app, &current) {
+        Ok(()) => CommandResult::success(),
+        Err(error) => CommandResult::fail(error),
+    }
+}
+
+#[tauri::command]
+fn save_downloader_config(
+    app: AppHandle,
+    lock: State<'_, SettingsLock>,
+    config: DownloaderConfig,
+) -> CommandResult {
+    let _guard = lock.0.lock().expect("settings lock");
+    let mut current = read_settings(&app);
+    current.downloader = config;
+    match write_settings(&app, &current) {
+        Ok(()) => CommandResult::success(),
+        Err(error) => CommandResult::fail(error),
+    }
+}
+
+#[tauri::command]
+async fn test_downloader_cmd(config: DownloaderConfig) -> CommandResult {
+    match test_downloader(&config).await {
+        Ok(msg) => CommandResult::success_message(msg),
+        Err(error) => CommandResult::fail(error.to_string()),
+    }
+}
+
+#[tauri::command]
+async fn push_to_downloader(
+    app: AppHandle,
+    config: Option<DownloaderConfig>,
+    magnets: Vec<String>,
+) -> CommandResult {
+    let effective = config.unwrap_or_else(|| read_settings(&app).downloader);
+    match push_magnets(&effective, &magnets).await {
+        Ok(report) => CommandResult {
+            ok: true,
+            error: None,
+            message: Some(report.message),
+            canceled: None,
+            already_running: None,
+            file_path: None,
+            count: Some(report.pushed),
+        },
+        Err(error) => CommandResult::fail(error.to_string()),
     }
 }
 
@@ -270,16 +464,20 @@ async fn save_file_dialog(default_name: Option<String>) -> CommandResult {
         Some(path) => CommandResult {
             ok: true,
             error: None,
+            message: None,
             canceled: None,
             already_running: None,
             file_path: Some(path.path().to_string_lossy().to_string()),
+            count: None,
         },
         None => CommandResult {
             ok: false,
             error: None,
+            message: None,
             canceled: Some(true),
             already_running: None,
             file_path: None,
+            count: None,
         },
     }
 }
@@ -314,6 +512,57 @@ fn load_results(app: AppHandle, target_path: Option<String>) -> serde_json::Valu
 }
 
 #[tauri::command]
+fn update_film_state(
+    state: State<'_, JobState>,
+    target_path: String,
+    title: String,
+    favorite: Option<bool>,
+    watched: Option<bool>,
+    downloaded: Option<bool>,
+) -> CommandResult {
+    if target_path.trim().is_empty() {
+        return CommandResult::fail("片库目录为空");
+    }
+    let dir = PathBuf::from(target_path);
+    if state.is_writing_dir(&dir) {
+        return CommandResult::busy("当前片库正在抓取写入中，请等待抓取结束后再修改状态");
+    }
+    match update_film_flags(dir.as_path(), &title, favorite, watched, downloaded) {
+        Ok(true) => CommandResult::success(),
+        Ok(false) => CommandResult::fail("未找到对应影片记录"),
+        Err(error) => CommandResult::fail(error.to_string()),
+    }
+}
+
+#[tauri::command]
+fn delete_films_cmd(
+    state: State<'_, JobState>,
+    target_path: String,
+    titles: Vec<String>,
+    delete_posters: bool,
+) -> CommandResult {
+    if target_path.trim().is_empty() {
+        return CommandResult::fail("片库目录为空");
+    }
+    let dir = PathBuf::from(target_path);
+    if state.is_writing_dir(&dir) {
+        return CommandResult::busy("当前片库正在抓取写入中，请先停止或等待完成后再删除");
+    }
+    match delete_films(dir.as_path(), &titles, delete_posters) {
+        Ok(removed) => CommandResult {
+            ok: true,
+            error: None,
+            message: Some(format!("已删除 {removed} 部影片")),
+            canceled: None,
+            already_running: None,
+            file_path: None,
+            count: Some(removed),
+        },
+        Err(error) => CommandResult::fail(error.to_string()),
+    }
+}
+
+#[tauri::command]
 fn stop_job(state: State<'_, JobState>) -> CommandResult {
     if state.cancel() {
         CommandResult::success()
@@ -332,7 +581,7 @@ fn start_crawl(app: AppHandle, state: State<'_, JobState>, args: Vec<String>) ->
     if options.cloudflare && find_browser().is_none() {
         return CommandResult::fail(browser_missing_message());
     }
-    let token = match state.try_begin() {
+    let token = match state.try_begin(Some(options.output.clone())) {
         Ok(token) => token,
         Err(error) => return CommandResult::busy(error),
     };
@@ -346,12 +595,45 @@ fn start_crawl(app: AppHandle, state: State<'_, JobState>, args: Vec<String>) ->
 #[tauri::command]
 fn start_update(app: AppHandle, state: State<'_, JobState>) -> CommandResult {
     let options = prepare_update();
-    let token = match state.try_begin() {
+    let token = match state.try_begin(None) {
         Ok(token) => token,
         Err(error) => return CommandResult::busy(error),
     };
     spawn_job(app, token, "update", options.debug, move |cancel, tx| async move {
         update_antiblock(options, cancel, tx).await.map(|_| ())
+    });
+    CommandResult::success()
+}
+
+#[tauri::command]
+fn start_repair_posters(
+    app: AppHandle,
+    state: State<'_, JobState>,
+    target_path: String,
+    proxy: Option<String>,
+    base: Option<String>,
+    cookies: Option<String>,
+    no_strict_ssl: Option<bool>,
+) -> CommandResult {
+    if target_path.trim().is_empty() {
+        return CommandResult::fail("请先打开片库目录");
+    }
+    let args = CrawlArgs {
+        output: Some(PathBuf::from(target_path)),
+        proxy: proxy.filter(|v| !v.trim().is_empty()),
+        base: base.filter(|v| !v.trim().is_empty()),
+        cookies: cookies.filter(|v| !v.trim().is_empty()),
+        no_strict_ssl: no_strict_ssl.unwrap_or(false),
+        parallel: 2,
+        ..CrawlArgs::default()
+    };
+    let options = prepare_crawl(args);
+    let token = match state.try_begin(None) {
+        Ok(token) => token,
+        Err(error) => return CommandResult::busy(error),
+    };
+    spawn_job(app, token, "repair", options.debug, move |cancel, tx| async move {
+        repair_posters(options, cancel, tx).await.map(|_| ())
     });
     CommandResult::success()
 }
@@ -433,10 +715,10 @@ fn emit_engine(app: &AppHandle, job_kind: &'static str, debug: bool, event: Engi
         EngineEvent::Failed { message } => emit_message(app, "error", message, Some(job_kind)),
         EngineEvent::Cancelled => emit_message(app, "stopped", "任务已停止", Some(job_kind)),
         EngineEvent::Finished { saved } => {
-            let message = if job_kind == "update" {
-                format!("防屏蔽地址更新完成，当前缓存共 {saved} 个")
-            } else {
-                format!("任务结束，写入 {saved} 条")
+            let message = match job_kind {
+                "update" => format!("防屏蔽地址更新完成，当前缓存共 {saved} 个"),
+                "repair" => format!("缺失封面补全完成，共补全 {saved} 张"),
+                _ => format!("任务结束，写入 {saved} 条"),
             };
             emit_message(app, "closed", message, Some(job_kind));
         }

@@ -45,6 +45,11 @@
             <span>停止</span>
           </button>
 
+          <button id="downloaderBtn" class="icon-btn downloader-trigger" type="button" title="下载器推送设置 (qBittorrent / Aria2)">
+            <span class="ico-slot" data-icon="send"></span>
+            <span class="mini-ready-dot" id="downloaderReadyDot" hidden></span>
+          </button>
+
           <button id="themeToggleBtn" class="icon-btn" type="button" title="切换浅色 / 暗黑外观">
             <span class="ico-slot" id="themeIcon" data-icon="sun"></span>
           </button>
@@ -66,17 +71,23 @@
             </div>
 
             <div class="bar-group">
-              <div class="folder-pill">
-                <span class="ico-slot muted" data-icon="folder"></span>
-                <span id="resultDirName" class="folder-name">未选片库</span>
-                <input id="resultDir" class="sr-only-input" type="text" aria-label="片库目录路径">
-                <button id="chooseResultDir" class="pill-action" type="button">换目录</button>
-                <button id="loadResults" class="pill-action icon-only" type="button" title="重新读取">
-                  <span data-icon="refresh"></span>
-                </button>
-                <button id="openResultDir" class="pill-action icon-only" type="button" title="在文件夹中打开">
-                  <span data-icon="external"></span>
-                </button>
+              <div class="folder-pill-wrap">
+                <div class="folder-pill">
+                  <span class="ico-slot muted" data-icon="folder"></span>
+                  <button id="recentDirsBtn" class="folder-name-btn" type="button" title="切换最近打开的片库">
+                    <span id="resultDirName" class="folder-name">未选片库</span>
+                    <span class="folder-caret" data-icon="chevronDown"></span>
+                  </button>
+                  <input id="resultDir" class="sr-only-input" type="text" aria-label="片库目录路径">
+                  <button id="chooseResultDir" class="pill-action" type="button">换目录</button>
+                  <button id="loadResults" class="pill-action icon-only" type="button" title="重新读取">
+                    <span data-icon="refresh"></span>
+                  </button>
+                  <button id="openResultDir" class="pill-action icon-only" type="button" title="在文件夹中打开">
+                    <span data-icon="external"></span>
+                  </button>
+                </div>
+                <div id="recentDirsMenu" class="recent-dirs-menu" hidden></div>
               </div>
 
               <select id="sortSelect" class="clean-select" aria-label="排序方式">
@@ -98,6 +109,17 @@
                   <span data-icon="list"></span>
                 </button>
               </div>
+
+              <button id="repairPostersBtn" class="btn-secondary" type="button" title="为当前片库缺失封面的影片自动补图" hidden>
+                <span class="ico-slot" data-icon="image"></span>
+                <span>补全封面</span>
+                <span class="tab-count" id="missingPosterCount">0</span>
+              </button>
+
+              <button id="toggleSelectModeBtn" class="btn-secondary" type="button" title="多选卡片批量复制、推送或删除">
+                <span class="ico-slot" data-icon="checkSquare"></span>
+                <span>多选</span>
+              </button>
 
               <button id="exportMagnets" class="btn-secondary" type="button">
                 <span class="ico-slot" data-icon="download"></span>
@@ -197,7 +219,7 @@
             <!-- Compact Filter Strip -->
             <section class="filter-strip" id="filterBar" hidden>
               <div class="filter-top-row">
-                <div class="scope-pills" role="group" aria-label="磁力筛选">
+                <div class="scope-pills" role="group" aria-label="片库筛选">
                   <button class="scope-chip active" type="button" data-scope="all">
                     全部 <span id="scopeAllCount">0</span>
                   </button>
@@ -206,6 +228,12 @@
                   </button>
                   <button class="scope-chip" type="button" data-scope="no-magnet">
                     无磁力 <span id="scopeEmptyCount">0</span>
+                  </button>
+                  <button class="scope-chip" type="button" data-scope="favorite">
+                    收藏 <span id="scopeFavCount">0</span>
+                  </button>
+                  <button class="scope-chip" type="button" data-scope="watched">
+                    已看 <span id="scopeWatchedCount">0</span>
                   </button>
                 </div>
 
@@ -242,6 +270,39 @@
 
             <!-- Poster Wall / List -->
             <div id="resultsList" class="poster-grid density-large" aria-live="polite"></div>
+
+            <!-- Progressive Lazy-Load Footer / Sentinel -->
+            <div id="galleryLoadMore" class="gallery-load-more" hidden>
+              <button id="loadMoreCardsBtn" class="btn-secondary" type="button">加载更多影片</button>
+            </div>
+          </div>
+
+          <!-- Floating Multi-Select Batch Action Bar -->
+          <div id="batchActionBar" class="batch-action-bar" hidden>
+            <div class="batch-bar-left">
+              <strong id="batchSelectedCount">已选 0 部</strong>
+              <button id="batchSelectAllBtn" class="text-btn" type="button">全选当前</button>
+              <button id="batchClearSelBtn" class="text-btn" type="button">取消全选</button>
+            </div>
+            <div class="batch-bar-actions">
+              <button id="batchCopyBtn" class="btn-secondary btn-xs" type="button">
+                <span class="ico-slot" data-icon="copy"></span>
+                <span>复制磁力</span>
+              </button>
+              <button id="batchExportBtn" class="btn-secondary btn-xs" type="button">
+                <span class="ico-slot" data-icon="download"></span>
+                <span>导出 TXT</span>
+              </button>
+              <button id="batchPushBtn" class="btn-accent btn-xs" type="button">
+                <span class="ico-slot" data-icon="send"></span>
+                <span>推送下载器</span>
+              </button>
+              <button id="batchDeleteBtn" class="btn-danger-pill btn-xs" type="button">
+                <span class="ico-slot" data-icon="trash"></span>
+                <span>删除</span>
+              </button>
+              <button id="batchExitBtn" class="btn-ghost btn-xs" type="button">完成</button>
+            </div>
           </div>
         </section>
 
@@ -271,6 +332,15 @@
                   <span class="env-label">验证浏览器</span>
                   <strong id="envBrowserText">检测中...</strong>
                 </div>
+              </div>
+
+              <!-- Recent Crawl History Strip (one-click fill previous task) -->
+              <div class="history-strip" id="crawlHistoryStrip" hidden>
+                <span class="history-label">
+                  <span class="ico-slot" data-icon="history"></span>
+                  <span>最近抓取</span>
+                </span>
+                <div class="history-chips" id="crawlHistoryList"></div>
               </div>
 
               <!-- Main Simple Card -->
@@ -388,6 +458,15 @@
 
                 <!-- Everyday Quick Toggles -->
                 <div class="quick-toggles">
+                  <div class="zone-switch" role="group" aria-label="抓取分区">
+                    <button class="zone-btn active" type="button" data-zone="censored">有码主站</button>
+                    <button class="zone-btn" type="button" data-zone="uncensored">无码区</button>
+                  </div>
+                  <label class="inline-toggle" for="subOnly">
+                    <input id="subOnly" type="checkbox" class="toggle-input">
+                    <span class="toggle-track"></span>
+                    <span>仅抓含中文字幕</span>
+                  </label>
                   <label class="inline-toggle" for="skipExisting">
                     <input id="skipExisting" type="checkbox" class="toggle-input" checked>
                     <span class="toggle-track"></span>
@@ -596,9 +675,23 @@
               <span class="ico-slot" data-icon="chevronRight"></span>
             </button>
           </div>
-          <button id="closeDetailModal" class="icon-btn modal-close" type="button" title="关闭 (Esc)">
-            <span data-icon="close"></span>
-          </button>
+          <div class="theater-topbar-actions">
+            <button id="detailFavBtn" class="btn-glass btn-xs" type="button" title="收藏 / 取消收藏">
+              <span class="ico-slot" id="detailFavIcon" data-icon="star"></span>
+              <span id="detailFavText">收藏</span>
+            </button>
+            <button id="detailWatchedBtn" class="btn-glass btn-xs" type="button" title="标记已看 / 未看">
+              <span class="ico-slot" data-icon="check"></span>
+              <span id="detailWatchedText">已看</span>
+            </button>
+            <button id="detailDeleteBtn" class="btn-glass btn-xs danger-tint" type="button" title="从片库删除">
+              <span class="ico-slot" data-icon="trash"></span>
+              <span>删除</span>
+            </button>
+            <button id="closeDetailModal" class="icon-btn modal-close" type="button" title="关闭 (Esc)">
+              <span data-icon="close"></span>
+            </button>
+          </div>
         </header>
 
         <div class="theater-body">
@@ -609,9 +702,13 @@
                 <span class="ico-slot" data-icon="copy"></span>
                 <span>复制首个磁力</span>
               </button>
-              <button id="openDetailFirst" class="btn-accent-soft" type="button">
+              <button id="pushDetailFirst" class="btn-accent" type="button" title="直接推送到已配置的 qBittorrent / Aria2">
+                <span class="ico-slot" data-icon="send"></span>
+                <span>推送下载器</span>
+              </button>
+              <button id="openDetailFirst" class="btn-secondary" type="button">
                 <span class="ico-slot" data-icon="external"></span>
-                <span>调用下载器</span>
+                <span>系统打开</span>
               </button>
               <button id="copyDetailAll" class="btn-secondary" type="button">
                 <span>复制全部</span>
@@ -633,6 +730,99 @@
             </div>
           </div>
         </div>
+      </article>
+    </section>
+
+    <!-- ═══ Downloader RPC Settings Modal (qBittorrent / Aria2) ═══ -->
+    <section id="downloaderModal" class="modal" aria-hidden="true" role="dialog" aria-modal="true" aria-labelledby="downloaderModalTitle">
+      <div id="downloaderBackdrop" class="modal-backdrop"></div>
+      <article class="compact-dialog">
+        <header class="compact-dialog-head">
+          <div>
+            <h3 id="downloaderModalTitle">下载器推送设置</h3>
+            <p>配置本机或 NAS 上的 qBittorrent / Aria2 后，可一键直推磁力任务。</p>
+          </div>
+          <button id="closeDownloaderModal" class="icon-btn" type="button" title="关闭">
+            <span data-icon="close"></span>
+          </button>
+        </header>
+        <div class="compact-dialog-body">
+          <div class="input-mode-switch full-width" role="group" aria-label="下载器类型">
+            <button class="input-mode-btn active" type="button" data-dl-kind="qbittorrent">qBittorrent WebUI</button>
+            <button class="input-mode-btn" type="button" data-dl-kind="aria2">Aria2 JSON-RPC</button>
+          </div>
+
+          <div class="field">
+            <label for="dlUrl">服务地址</label>
+            <input id="dlUrl" type="url" placeholder="http://127.0.0.1:8080">
+          </div>
+
+          <div id="dlQbAuthRow" class="adv-grid-2">
+            <div class="field">
+              <label for="dlUsername">用户名<span>（未设鉴权可留空）</span></label>
+              <input id="dlUsername" type="text" placeholder="admin">
+            </div>
+            <div class="field">
+              <label for="dlPassword">密码</label>
+              <input id="dlPassword" type="password" placeholder="••••••">
+            </div>
+          </div>
+
+          <div id="dlAriaTokenRow" class="field" hidden>
+            <label for="dlToken">RPC 密钥 (Secret Token)<span>（可选）</span></label>
+            <input id="dlToken" type="password" placeholder="留空表示无密钥">
+          </div>
+
+          <div class="adv-grid-2">
+            <div class="field">
+              <label for="dlSavePath">远程保存目录<span>（可选）</span></label>
+              <input id="dlSavePath" type="text" placeholder="留空使用下载器默认目录">
+            </div>
+            <div id="dlCategoryField" class="field">
+              <label for="dlCategory">分类标签<span>（qBittorrent 可选）</span></label>
+              <input id="dlCategory" type="text" placeholder="例如: jav">
+            </div>
+          </div>
+
+          <div id="dlTestStatus" class="dl-test-status" hidden></div>
+        </div>
+        <footer class="compact-dialog-foot">
+          <button id="testDownloaderBtn" class="btn-secondary" type="button">测试连接</button>
+          <div class="compact-dialog-foot-right">
+            <button id="cancelDownloaderBtn" class="btn-ghost" type="button">取消</button>
+            <button id="saveDownloaderBtn" class="btn-accent" type="button">保存设置</button>
+          </div>
+        </footer>
+      </article>
+    </section>
+
+    <!-- ═══ Delete Confirmation Modal ═══ -->
+    <section id="deleteConfirmModal" class="modal" aria-hidden="true" role="dialog" aria-modal="true" aria-labelledby="deleteConfirmTitle">
+      <div id="deleteConfirmBackdrop" class="modal-backdrop"></div>
+      <article class="compact-dialog compact-dialog-sm">
+        <header class="compact-dialog-head">
+          <div>
+            <h3 id="deleteConfirmTitle">确认删除影片记录？</h3>
+            <p id="deleteConfirmDesc">将从当前片库的 filmData.json 中移除所选记录。</p>
+          </div>
+          <button id="closeDeleteModal" class="icon-btn" type="button" title="关闭">
+            <span data-icon="close"></span>
+          </button>
+        </header>
+        <div class="compact-dialog-body">
+          <label class="inline-toggle" for="deletePostersCheckbox">
+            <input id="deletePostersCheckbox" type="checkbox" class="toggle-input" checked>
+            <span class="toggle-track"></span>
+            <span>同时删除本地对应的封面图片 (.jpg)</span>
+          </label>
+        </div>
+        <footer class="compact-dialog-foot">
+          <span></span>
+          <div class="compact-dialog-foot-right">
+            <button id="cancelDeleteBtn" class="btn-ghost" type="button">取消</button>
+            <button id="confirmDeleteBtn" class="btn-danger-pill" type="button">确认删除</button>
+          </div>
+        </footer>
       </article>
     </section>
 

@@ -127,7 +127,12 @@ impl FilmStore {
         let duplicate = find_duplicate(&self.films, film);
         let changed = if let Some(index) = duplicate {
             if should_replace(&self.films[index], film) {
-                self.films[index] = film.clone();
+                let mut merged = film.clone();
+                // Preserve user-managed flags when re-crawling updates metadata.
+                merged.favorite |= self.films[index].favorite;
+                merged.watched |= self.films[index].watched;
+                merged.downloaded |= self.films[index].downloaded;
+                self.films[index] = merged;
                 true
             } else {
                 false
@@ -147,6 +152,68 @@ impl FilmStore {
             self.flush()?;
         }
         Ok(changed)
+    }
+
+    pub fn update_flags(
+        &mut self,
+        title: &str,
+        favorite: Option<bool>,
+        watched: Option<bool>,
+        downloaded: Option<bool>,
+    ) -> Result<bool> {
+        let Some(film) = self.films.iter_mut().find(|item| item.title == title) else {
+            return Ok(false);
+        };
+        if let Some(val) = favorite {
+            film.favorite = val;
+        }
+        if let Some(val) = watched {
+            film.watched = val;
+        }
+        if let Some(val) = downloaded {
+            film.downloaded = val;
+        }
+        self.flush()?;
+        Ok(true)
+    }
+
+    pub fn delete_by_titles(
+        &mut self,
+        titles: &[String],
+        delete_posters: bool,
+    ) -> Result<usize> {
+        let target_set: HashSet<&str> = titles.iter().map(String::as_str).collect();
+        if target_set.is_empty() {
+            return Ok(0);
+        }
+        let mut removed = Vec::new();
+        self.films.retain(|item| {
+            if target_set.contains(item.title.as_str()) {
+                removed.push(item.title.clone());
+                false
+            } else {
+                true
+            }
+        });
+        if removed.is_empty() {
+            return Ok(0);
+        }
+        self.flush()?;
+        if delete_posters {
+            for title in &removed {
+                let poster_path = self.output.join(poster_filename(title));
+                let _ = fs::remove_file(&poster_path);
+                if let Some(code) = extract_film_code(title) {
+                    for ext in ["jpg", "jpeg", "png", "webp"] {
+                        let _ = fs::remove_file(self.output.join(format!("{code}.{ext}")));
+                        let _ = fs::remove_file(
+                            self.output.join(format!("{}.{ext}", code.to_lowercase())),
+                        );
+                    }
+                }
+            }
+        }
+        Ok(removed.len())
     }
 
     pub fn sort_by_hot_and_flush(&mut self) -> Result<()> {
@@ -179,6 +246,22 @@ pub fn write_film(output: &Path, film: &FilmData) -> Result<bool> {
 pub fn sort_films_by_hot(output: &Path) -> Result<()> {
     let mut store = FilmStore::open(output.to_path_buf());
     store.sort_by_hot_and_flush()
+}
+
+pub fn update_film_flags(
+    output: &Path,
+    title: &str,
+    favorite: Option<bool>,
+    watched: Option<bool>,
+    downloaded: Option<bool>,
+) -> Result<bool> {
+    let mut store = FilmStore::open(output.to_path_buf());
+    store.update_flags(title, favorite, watched, downloaded)
+}
+
+pub fn delete_films(output: &Path, titles: &[String], delete_posters: bool) -> Result<usize> {
+    let mut store = FilmStore::open(output.to_path_buf());
+    store.delete_by_titles(titles, delete_posters)
 }
 
 pub fn poster_filename(title: &str) -> String {
@@ -346,12 +429,11 @@ mod tests {
                 size: "1.00GB".into(),
             }],
             category: vec!["剧情".into()],
-            actress: vec![],
-            release_date: None,
-            tags: vec![],
-            hot_score: None,
+            ..FilmData::default()
         };
         assert!(write_film(dir.path(), &first).unwrap());
+        assert!(update_film_flags(dir.path(), "ABC-123 短", Some(true), Some(true), None).unwrap());
+
         let richer = FilmData {
             title: "ABC-123 更完整的标题".into(),
             magnet_links: first.magnet_links.clone(),
@@ -360,6 +442,7 @@ mod tests {
             release_date: Some("2025-02-01".into()),
             tags: vec!["字幕".into()],
             hot_score: Some(120),
+            ..FilmData::default()
         };
         let mut store = FilmStore::open(dir.path().to_path_buf());
         assert_eq!(store.len(), 1);
@@ -371,6 +454,19 @@ mod tests {
         assert_eq!(films.len(), 1);
         assert_eq!(films[0].actress, vec!["演员甲".to_string()]);
         assert_eq!(films[0].hot_score, Some(120));
+        // User flags must be preserved across metadata updates!
+        assert!(films[0].favorite);
+        assert!(films[0].watched);
+
+        // Delete with poster cleanup
+        let poster_path = dir.path().join(poster_filename(&films[0].title));
+        fs::write(&poster_path, b"jpg").unwrap();
+        assert_eq!(
+            delete_films(dir.path(), &[films[0].title.clone()], true).unwrap(),
+            1
+        );
+        assert!(read_films(dir.path()).unwrap().is_empty());
+        assert!(!poster_path.exists());
 
         // Verify no leftover temp files remain in the output directory.
         let leftovers: Vec<_> = fs::read_dir(dir.path())

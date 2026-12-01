@@ -14,8 +14,24 @@ window.javLauncher = {
     hasTauri ? invoke('start_crawl', { args }) : Promise.resolve({ ok: false, error: '请在桌面端启动抓取任务' }),
   startUpdate: () =>
     hasTauri ? invoke('start_update') : Promise.resolve({ ok: false, error: '请在桌面端更新防屏蔽地址' }),
+  startRepairPosters: (payload) =>
+    hasTauri ? invoke('start_repair_posters', payload) : Promise.resolve({ ok: false, error: '仅桌面端支持补全封面' }),
   stopProcess: () =>
     hasTauri ? invoke('stop_job') : Promise.resolve({ ok: false, error: '没有正在运行的任务' }),
+  updateFilmState: (payload) =>
+    hasTauri ? invoke('update_film_state', payload) : Promise.resolve({ ok: true }),
+  deleteFilms: (payload) =>
+    hasTauri ? invoke('delete_films_cmd', payload) : Promise.resolve({ ok: false, error: '仅桌面端支持删除' }),
+  removeRecentDir: (dir) =>
+    hasTauri ? invoke('remove_recent_dir', { dir }) : Promise.resolve({ ok: true }),
+  saveCrawlHistory: (entry) =>
+    hasTauri ? invoke('save_crawl_history', { entry }) : Promise.resolve({ ok: true }),
+  saveDownloaderConfig: (config) =>
+    hasTauri ? invoke('save_downloader_config', { config }) : Promise.resolve({ ok: true }),
+  testDownloader: (config) =>
+    hasTauri ? invoke('test_downloader_cmd', { config }) : Promise.resolve({ ok: false, error: '仅桌面端支持测试下载器' }),
+  pushToDownloader: (payload) =>
+    hasTauri ? invoke('push_to_downloader', payload) : Promise.resolve({ ok: false, error: '仅桌面端支持推送下载器' }),
   loadResults: async (targetPath) => {
     if (!hasTauri) {
       return { ok: false, error: '请在桌面端打开本地片库文件夹', outputDir: targetPath || '', total: 0, items: [] };
@@ -74,6 +90,8 @@ const runState = document.getElementById('runState');
 const statusSub = document.getElementById('statusSub');
 const navErrorBadge = document.getElementById('navErrorBadge');
 const topStopBtn = document.getElementById('topStopBtn');
+const downloaderBtn = document.getElementById('downloaderBtn');
+const downloaderReadyDot = document.getElementById('downloaderReadyDot');
 const themeToggleBtn = document.getElementById('themeToggleBtn');
 const themeIcon = document.getElementById('themeIcon');
 
@@ -81,6 +99,8 @@ const themeIcon = document.getElementById('themeIcon');
 const resultSearchInput = document.getElementById('resultSearch');
 const searchKbd = document.getElementById('searchKbd');
 const clearSearchBtn = document.getElementById('clearSearchBtn');
+const recentDirsBtn = document.getElementById('recentDirsBtn');
+const recentDirsMenu = document.getElementById('recentDirsMenu');
 const resultDirName = document.getElementById('resultDirName');
 const resultDirInput = document.getElementById('resultDir');
 const chooseResultDirButton = document.getElementById('chooseResultDir');
@@ -88,6 +108,9 @@ const loadResultsButton = document.getElementById('loadResults');
 const openResultDirButton = document.getElementById('openResultDir');
 const sortSelect = document.getElementById('sortSelect');
 const densityButtons = document.querySelectorAll('.vs-btn[data-density]');
+const repairPostersBtn = document.getElementById('repairPostersBtn');
+const missingPosterCount = document.getElementById('missingPosterCount');
+const toggleSelectModeBtn = document.getElementById('toggleSelectModeBtn');
 const exportMagnetsButton = document.getElementById('exportMagnets');
 
 const heroSpotlight = document.getElementById('heroSpotlight');
@@ -118,6 +141,8 @@ const scopeButtons = document.querySelectorAll('.scope-chip[data-scope]');
 const scopeAllCount = document.getElementById('scopeAllCount');
 const scopeMagnetCount = document.getElementById('scopeMagnetCount');
 const scopeEmptyCount = document.getElementById('scopeEmptyCount');
+const scopeFavCount = document.getElementById('scopeFavCount');
+const scopeWatchedCount = document.getElementById('scopeWatchedCount');
 const resultStats = document.getElementById('resultStats');
 const resultCount = document.getElementById('resultCount');
 const magnetCount = document.getElementById('magnetCount');
@@ -130,6 +155,17 @@ const resultsMessage = document.getElementById('resultsMessage');
 const emptyChooseDir = document.getElementById('emptyChooseDir');
 const emptyGoCrawler = document.getElementById('emptyGoCrawler');
 const resultsList = document.getElementById('resultsList');
+const galleryLoadMore = document.getElementById('galleryLoadMore');
+const loadMoreCardsBtn = document.getElementById('loadMoreCardsBtn');
+const batchActionBar = document.getElementById('batchActionBar');
+const batchSelectedCount = document.getElementById('batchSelectedCount');
+const batchSelectAllBtn = document.getElementById('batchSelectAllBtn');
+const batchClearSelBtn = document.getElementById('batchClearSelBtn');
+const batchCopyBtn = document.getElementById('batchCopyBtn');
+const batchExportBtn = document.getElementById('batchExportBtn');
+const batchPushBtn = document.getElementById('batchPushBtn');
+const batchDeleteBtn = document.getElementById('batchDeleteBtn');
+const batchExitBtn = document.getElementById('batchExitBtn');
 const libraryScroll = document.getElementById('libraryScroll');
 const libraryCrawlRibbon = document.getElementById('libraryCrawlRibbon');
 const ribbonHeadline = document.getElementById('ribbonHeadline');
@@ -146,6 +182,9 @@ const envMirrorDot = document.getElementById('envMirrorDot');
 const envMirrorText = document.getElementById('envMirrorText');
 const envBrowserDot = document.getElementById('envBrowserDot');
 const envBrowserText = document.getElementById('envBrowserText');
+const crawlHistoryStrip = document.getElementById('crawlHistoryStrip');
+const crawlHistoryList = document.getElementById('crawlHistoryList');
+const zoneButtons = document.querySelectorAll('.zone-btn[data-zone]');
 const step1Label = document.getElementById('step1Label');
 const inputModeButtons = document.querySelectorAll('.input-mode-btn[data-input-mode]');
 const searchModePane = document.getElementById('searchModePane');
@@ -204,8 +243,44 @@ const detailMeta = document.getElementById('detailMeta');
 const detailMagnetCount = document.getElementById('detailMagnetCount');
 const detailMagnetList = document.getElementById('detailMagnetList');
 const copyDetailFirstButton = document.getElementById('copyDetailFirst');
+const pushDetailFirstButton = document.getElementById('pushDetailFirst');
 const copyDetailAllButton = document.getElementById('copyDetailAll');
 const openDetailFirstButton = document.getElementById('openDetailFirst');
+const detailFavBtn = document.getElementById('detailFavBtn');
+const detailFavIcon = document.getElementById('detailFavIcon');
+const detailFavText = document.getElementById('detailFavText');
+const detailWatchedBtn = document.getElementById('detailWatchedBtn');
+const detailWatchedText = document.getElementById('detailWatchedText');
+const detailDeleteBtn = document.getElementById('detailDeleteBtn');
+
+/* Downloader Settings Modal */
+const downloaderModal = document.getElementById('downloaderModal');
+const downloaderBackdrop = document.getElementById('downloaderBackdrop');
+const closeDownloaderModalBtn = document.getElementById('closeDownloaderModal');
+const cancelDownloaderBtn = document.getElementById('cancelDownloaderBtn');
+const saveDownloaderBtn = document.getElementById('saveDownloaderBtn');
+const testDownloaderBtn = document.getElementById('testDownloaderBtn');
+const dlKindButtons = document.querySelectorAll('[data-dl-kind]');
+const dlUrlInput = document.getElementById('dlUrl');
+const dlUsernameInput = document.getElementById('dlUsername');
+const dlPasswordInput = document.getElementById('dlPassword');
+const dlTokenInput = document.getElementById('dlToken');
+const dlSavePathInput = document.getElementById('dlSavePath');
+const dlCategoryInput = document.getElementById('dlCategory');
+const dlQbAuthRow = document.getElementById('dlQbAuthRow');
+const dlAriaTokenRow = document.getElementById('dlAriaTokenRow');
+const dlCategoryField = document.getElementById('dlCategoryField');
+const dlTestStatus = document.getElementById('dlTestStatus');
+
+/* Delete Confirmation Modal */
+const deleteConfirmModal = document.getElementById('deleteConfirmModal');
+const deleteConfirmBackdrop = document.getElementById('deleteConfirmBackdrop');
+const closeDeleteModalBtn = document.getElementById('closeDeleteModal');
+const cancelDeleteBtn = document.getElementById('cancelDeleteBtn');
+const confirmDeleteBtn = document.getElementById('confirmDeleteBtn');
+const deleteConfirmTitle = document.getElementById('deleteConfirmTitle');
+const deleteConfirmDesc = document.getElementById('deleteConfirmDesc');
+const deletePostersCheckbox = document.getElementById('deletePostersCheckbox');
 
 const posterLightbox = document.getElementById('posterLightbox');
 const lightboxImg = document.getElementById('lightboxImg');
@@ -233,8 +308,27 @@ let activeCategoryFilter = null;
 let activeSort = 'default';
 let activeCrawlSort = 'latest';
 let activeInputMode = 'search';
+let activeUncensored = false;
 let activeDetailIndex = -1;
 let activeDetailItem = null;
+
+let recentDirs = [];
+let crawlHistory = [];
+let downloaderConfig = {
+  kind: 'qbittorrent',
+  url: '',
+  username: '',
+  password: '',
+  token: '',
+  savePath: '',
+  category: '',
+};
+let isSelectMode = false;
+const selectedTitles = new Set();
+let pendingDeleteTitles = [];
+let renderedCount = 0;
+const RENDER_BATCH_SIZE = 48;
+let lazyObserver = null;
 
 let logEntries = [];
 let activeLogFilter = 'all';
@@ -268,6 +362,7 @@ const optionMap = [
 
 const flagMap = [
   ['skipExisting', '--skip-existing'],
+  ['subOnly', '--sub-only'],
   ['cloudflare', '--cloudflare'],
   ['nomag', '--nomag'],
   ['allmag', '--allmag'],
@@ -525,9 +620,16 @@ function updateDirLabels() {
 }
 
 function persistDirs({ outputDir, resultDir }) {
-  if (typeof outputDir === 'string') localStorage.setItem(STORAGE_KEY_OUTPUT, outputDir);
-  if (typeof resultDir === 'string') localStorage.setItem(STORAGE_KEY_RESULT_DIR, resultDir);
+  if (typeof outputDir === 'string') {
+    localStorage.setItem(STORAGE_KEY_OUTPUT, outputDir);
+    pushLocalRecentDir(outputDir);
+  }
+  if (typeof resultDir === 'string') {
+    localStorage.setItem(STORAGE_KEY_RESULT_DIR, resultDir);
+    pushLocalRecentDir(resultDir);
+  }
   updateDirLabels();
+  renderRecentDirsMenu();
   window.javLauncher
     .saveSavedDirs({
       outputDir: typeof outputDir === 'string' ? outputDir : null,
@@ -535,6 +637,144 @@ function persistDirs({ outputDir, resultDir }) {
     })
     .catch(() => {});
 }
+
+function pushLocalRecentDir(dir) {
+  const cleaned = normalizeDirPath(dir);
+  if (!cleaned) return;
+  recentDirs = [cleaned, ...recentDirs.filter((item) => normalizeDirPath(item) !== cleaned)].slice(0, 10);
+}
+
+function isDownloaderConfigured() {
+  return Boolean(downloaderConfig?.url && downloaderConfig.url.trim().length > 0);
+}
+
+function syncDownloaderIndicator() {
+  const configured = isDownloaderConfigured();
+  downloaderReadyDot.hidden = !configured;
+  downloaderBtn.title = configured
+    ? `下载器已配置 (${downloaderConfig.kind === 'aria2' ? 'Aria2' : 'qBittorrent'}) · 点击修改`
+    : '配置下载器一键推送 (qBittorrent / Aria2)';
+}
+
+function renderRecentDirsMenu() {
+  recentDirsMenu.innerHTML = '';
+  const title = document.createElement('div');
+  title.className = 'recent-dirs-title';
+  title.textContent = '最近打开的片库';
+  recentDirsMenu.appendChild(title);
+
+  if (recentDirs.length === 0) {
+    const empty = document.createElement('div');
+    empty.className = 'recent-dir-empty';
+    empty.textContent = '暂无历史目录，点右侧「换目录」添加';
+    recentDirsMenu.appendChild(empty);
+    return;
+  }
+
+  const currentDir = normalizeDirPath(resultDirInput.value || outputInput.value);
+  recentDirs.forEach((dir) => {
+    const row = document.createElement('div');
+    row.className = `recent-dir-item${normalizeDirPath(dir) === currentDir ? ' active' : ''}`;
+    row.role = 'button';
+    row.tabIndex = 0;
+
+    const info = document.createElement('div');
+    info.className = 'recent-dir-info';
+    const name = document.createElement('strong');
+    name.textContent = basenameOf(dir);
+    const full = document.createElement('span');
+    full.textContent = dir;
+    full.title = dir;
+    info.append(name, full);
+
+    const del = document.createElement('button');
+    del.type = 'button';
+    del.className = 'recent-dir-remove';
+    del.title = '从列表中移除';
+    del.innerHTML = ICONS.close;
+    del.addEventListener('click', async (event) => {
+      event.stopPropagation();
+      recentDirs = recentDirs.filter((item) => normalizeDirPath(item) !== normalizeDirPath(dir));
+      renderRecentDirsMenu();
+      await window.javLauncher.removeRecentDir(dir);
+    });
+
+    row.append(info, del);
+    row.addEventListener('click', async () => {
+      recentDirsMenu.hidden = true;
+      resultDirInput.value = dir;
+      persistDirs({ resultDir: dir });
+      await loadResults();
+    });
+    recentDirsMenu.appendChild(row);
+  });
+}
+
+recentDirsBtn.addEventListener('click', (event) => {
+  event.stopPropagation();
+  renderRecentDirsMenu();
+  recentDirsMenu.hidden = !recentDirsMenu.hidden;
+});
+document.addEventListener('click', (event) => {
+  if (!recentDirsMenu.hidden && !recentDirsMenu.contains(event.target) && !recentDirsBtn.contains(event.target)) {
+    recentDirsMenu.hidden = true;
+  }
+});
+
+function renderCrawlHistory() {
+  crawlHistoryList.innerHTML = '';
+  if (!Array.isArray(crawlHistory) || crawlHistory.length === 0) {
+    crawlHistoryStrip.hidden = true;
+    return;
+  }
+  crawlHistoryStrip.hidden = false;
+  crawlHistory.slice(0, 8).forEach((entry) => {
+    const chip = document.createElement('button');
+    chip.type = 'button';
+    chip.className = 'history-chip';
+    chip.textContent = entry.label || entry.search || '最新抓取';
+    chip.title = `${entry.timestamp || ''} · 点击一键填入此任务配置`;
+    chip.addEventListener('click', () => {
+      if (entry.inputMode === 'codes') {
+        setInputMode('codes');
+        batchCodesInput.value = entry.codes || '';
+        updateBatchCodesMeta();
+      } else {
+        setInputMode('search');
+        document.getElementById('search').value = entry.search || '';
+        if (entry.limit != null && entry.limit !== '') {
+          limitInput.value = entry.limit;
+          syncQtyPills();
+        }
+        activeCrawlSort = entry.sort === 'hot' ? 'hot' : 'latest';
+        crawlSortButtons.forEach((b) => b.classList.toggle('active', b.dataset.crawlSort === activeCrawlSort));
+      }
+      setUncensoredMode(Boolean(entry.uncensored));
+      document.getElementById('subOnly').checked = Boolean(entry.subOnly);
+      if (entry.output) {
+        outputInput.value = entry.output;
+      }
+      updatePreview();
+      showToast(`已填入历史任务：${chip.textContent}`, 'info');
+    });
+    crawlHistoryList.appendChild(chip);
+  });
+}
+
+function setUncensoredMode(uncensored) {
+  activeUncensored = Boolean(uncensored);
+  zoneButtons.forEach((btn) =>
+    btn.classList.toggle('active', (btn.dataset.zone === 'uncensored') === activeUncensored),
+  );
+  updatePreview();
+}
+
+zoneButtons.forEach((btn) => {
+  btn.addEventListener('click', () => {
+    setUncensoredMode(btn.dataset.zone === 'uncensored');
+    showToast(activeUncensored ? '已切换至「无码区」抓取' : '已切换至「有码主站」抓取', 'info');
+  });
+});
 
 (async function bootstrap() {
   applyTheme(activeTheme);
@@ -556,11 +796,23 @@ function persistDirs({ outputDir, resultDir }) {
       resultDirInput.value = saved[STORAGE_KEY_RESULT_DIR];
       localStorage.setItem(STORAGE_KEY_RESULT_DIR, saved[STORAGE_KEY_RESULT_DIR]);
     }
+    if (Array.isArray(saved?.recentDirs)) {
+      recentDirs = saved.recentDirs;
+    }
+    if (Array.isArray(saved?.crawlHistory)) {
+      crawlHistory = saved.crawlHistory;
+    }
+    if (saved?.downloader && typeof saved.downloader === 'object') {
+      downloaderConfig = { ...downloaderConfig, ...saved.downloader };
+    }
   } catch {
     // Fallback to localStorage outside Tauri.
   }
 
   updateDirLabels();
+  renderRecentDirsMenu();
+  renderCrawlHistory();
+  syncDownloaderIndicator();
   updatePreview();
   syncModeCards();
   renderLogs();
@@ -587,6 +839,9 @@ function buildArgs() {
     if (activeCrawlSort === 'hot') {
       args.push('--sort', 'hot');
     }
+    if (activeUncensored) {
+      args.push('--uncensored');
+    }
     const startPage = Number(getValue('startPage'));
     if (Number.isFinite(startPage) && startPage > 1) {
       args.push('--start-page', String(Math.floor(startPage)));
@@ -601,6 +856,7 @@ function buildArgs() {
     args.push('--timeout', String(Math.round(timeoutSeconds * 1000)));
   }
   for (const [id, flag] of flagMap) {
+    if (id === 'subOnly' && activeInputMode === 'codes') continue;
     if (getChecked(id)) args.push(flag);
   }
   return args;
@@ -648,11 +904,12 @@ function setRunning(running, label, jobKind = currentJobKind) {
   stopTaskButton.hidden = !running;
   startCrawlButton.disabled = running;
   startUpdateButton.disabled = running;
+  repairPostersBtn.disabled = running;
   stopTaskButton.disabled = !running;
   if (running) {
     liveFeedback.hidden = false;
   }
-  libraryCrawlRibbon.hidden = !(running && currentJobKind === 'crawl');
+  libraryCrawlRibbon.hidden = !(running && (currentJobKind === 'crawl' || currentJobKind === 'repair'));
   updateSheetSubtitle();
   updateDashboard();
 }
@@ -734,10 +991,93 @@ startCrawlButton.addEventListener('click', async () => {
       ? `正在按批量清单抓取 ${initialTarget} 个番号...`
       : '正在连接站点并准备抓取...';
   ribbonHeadline.textContent = liveHeadline.textContent;
+  recordCrawlHistoryEntry();
   setRunning(true, '抓取中', 'crawl');
   appendLog('command', ['jav', 'crawl', ...args].map(quoteArg).join(' '), new Date().toLocaleTimeString());
   showToast('已开始抓取，可点「去片库边抓边看」实时浏览', 'info');
   await runAction('crawl', args);
+});
+
+function recordCrawlHistoryEntry() {
+  const search = getValue('search');
+  const codesRaw = batchCodesInput.value.trim();
+  const codes = parseBatchCodes(codesRaw);
+  const limit = getValue('limit');
+  const parts = [];
+  if (activeInputMode === 'codes') {
+    parts.push(`批量 ${codes.length} 番号`);
+    if (codes[0]) parts.push(codes[0]);
+  } else {
+    parts.push(search || '最新列表');
+    if (activeUncensored) parts.push('无码');
+    if (activeCrawlSort === 'hot') parts.push('热度');
+    if (getChecked('subOnly')) parts.push('字幕');
+    parts.push(limit === '0' ? '全部' : `${limit || 10}部`);
+  }
+  const entry = {
+    label: parts.join(' · '),
+    inputMode: activeInputMode,
+    search,
+    codes: codesRaw,
+    limit,
+    sort: activeCrawlSort,
+    uncensored: activeUncensored,
+    subOnly: getChecked('subOnly'),
+    output: getValue('output'),
+    timestamp: new Date().toLocaleTimeString(),
+  };
+  crawlHistory = [
+    entry,
+    ...crawlHistory.filter(
+      (item) =>
+        !(
+          item.inputMode === entry.inputMode &&
+          item.search === entry.search &&
+          item.codes === entry.codes &&
+          item.output === entry.output &&
+          item.uncensored === entry.uncensored &&
+          item.subOnly === entry.subOnly
+        ),
+    ),
+  ].slice(0, 12);
+  renderCrawlHistory();
+  window.javLauncher.saveCrawlHistory(entry).catch(() => {});
+}
+
+repairPostersBtn.addEventListener('click', async () => {
+  const targetPath = resultDirInput.value.trim() || getValue('output');
+  if (!targetPath) return showToast('请先打开片库目录', 'warn');
+  const missing = resultItems.filter((item) => !item.imageUrl).length;
+  if (missing === 0) return showToast('当前片库没有缺失封面', 'info');
+  activeCrawlOutputDir = targetPath;
+  stats = {
+    target: missing,
+    success: 0,
+    skipped: 0,
+    failed: 0,
+    errors: 0,
+    etaSecs: null,
+    page: 1,
+    phase: 'fetching',
+    hasStructuredProgress: true,
+  };
+  liveHeadline.textContent = `正在补全 ${missing} 张缺失封面...`;
+  ribbonHeadline.textContent = liveHeadline.textContent;
+  setRunning(true, '补图中', 'repair');
+  appendLog('command', `jav repair-posters -o ${quoteArg(targetPath)}`, new Date().toLocaleTimeString());
+  const res = await window.javLauncher.startRepairPosters({
+    targetPath,
+    proxy: getValue('proxy') || null,
+    base: getValue('base') || null,
+    cookies: getValue('cookies') || null,
+    noStrictSsl: getChecked('noStrictSsl'),
+  });
+  if (!res.ok) {
+    showToast(res.error || '启动封面补全失败', 'error');
+    if (!res.alreadyRunning) setRunning(false, '空闲');
+  } else {
+    showToast(`开始补全 ${missing} 张缺失封面`, 'info');
+  }
 });
 
 startUpdateButton.addEventListener('click', async () => {
@@ -920,11 +1260,19 @@ async function loadResults(options = {}) {
     activePrefixFilter = null;
     activeCategoryFilter = null;
     heroIndex = 0;
+    selectedTitles.clear();
+    if (isSelectMode) {
+      isSelectMode = false;
+      views.library.classList.remove('select-mode-active');
+      updateBatchBar();
+    }
   }
   buildActressFilter();
   updateScopeCounts();
   updateDashboard();
-  renderResults();
+  renderResults(
+    options.preserveState ? { minRendered: renderedCount, preserveScroll: true } : {},
+  );
   if (options.preserveState) {
     libraryScroll.scrollTop = prevScrollTop;
     if (prevDetailTitle && detailModal.classList.contains('open')) {
@@ -946,11 +1294,18 @@ async function loadResults(options = {}) {
 function updateScopeCounts() {
   const total = resultItems.length;
   const withMag = resultItems.filter((item) => (item.magnetLinks || []).length > 0).length;
+  const favCount = resultItems.filter((item) => item.favorite).length;
+  const watchedCount = resultItems.filter((item) => item.watched).length;
+  const missingPosters = resultItems.filter((item) => !item.imageUrl).length;
   scopeAllCount.textContent = String(total);
   scopeMagnetCount.textContent = String(withMag);
   scopeEmptyCount.textContent = String(total - withMag);
+  scopeFavCount.textContent = String(favCount);
+  scopeWatchedCount.textContent = String(watchedCount);
   navLibraryCount.textContent = String(total);
   navLibraryCount.hidden = total === 0;
+  missingPosterCount.textContent = String(missingPosters);
+  repairPostersBtn.hidden = missingPosters === 0;
 }
 
 function getCodePrefix(item) {
@@ -1005,6 +1360,8 @@ function getFilteredItems() {
     const magLen = (item.magnetLinks || []).length;
     if (activeScope === 'has-magnet' && magLen === 0) return false;
     if (activeScope === 'no-magnet' && magLen > 0) return false;
+    if (activeScope === 'favorite' && !item.favorite) return false;
+    if (activeScope === 'watched' && !item.watched) return false;
     if (activeActressFilter && !(item.actress || []).includes(activeActressFilter)) return false;
     if (activePrefixFilter && getCodePrefix(item) !== activePrefixFilter) return false;
     if (activeCategoryFilter && !(item.category || []).includes(activeCategoryFilter)) return false;
@@ -1221,13 +1578,23 @@ personCrawlMore.addEventListener('click', () => {
   showToast(`已填入「${activeActressFilter}」并切换为按热度优先`, 'info');
 });
 
-function renderResults() {
+function renderResults(options = {}) {
+  const prevScroll = options.preserveScroll ? libraryScroll.scrollTop : 0;
+  const targetMinRendered = Math.max(RENDER_BATCH_SIZE, options.minRendered || 0);
   const query = resultSearchInput.value.trim();
   clearSearchBtn.hidden = !query;
   searchKbd.hidden = Boolean(query);
 
   const filtered = getFilteredItems();
   currentFiltered = filtered;
+
+  // Keep multi-select strictly scoped to currently visible filtered items (WYSIWYG safety).
+  if (selectedTitles.size > 0) {
+    const visibleTitles = new Set(filtered.map((item) => item.title));
+    for (const title of Array.from(selectedTitles)) {
+      if (!visibleTitles.has(title)) selectedTitles.delete(title);
+    }
+  }
 
   filterBar.hidden = resultItems.length === 0;
   const hasActiveFilter = Boolean(
@@ -1242,24 +1609,64 @@ function renderResults() {
   renderHero(filtered);
 
   resultsList.innerHTML = '';
+  renderedCount = 0;
+  if (lazyObserver) {
+    lazyObserver.disconnect();
+    lazyObserver = null;
+  }
   if (filtered.length === 0) {
+    galleryLoadMore.hidden = true;
     emptyState.hidden = false;
     if (resultItems.length > 0) {
       emptyTitle.textContent = '没有匹配的影片';
       resultsMessage.textContent = '换个关键词或点上方「重置筛选」看看。';
     }
+    updateBatchBar();
     return;
   }
 
   emptyState.hidden = true;
+  appendNextGalleryBatch(targetMinRendered);
+  if (renderedCount < currentFiltered.length && typeof IntersectionObserver !== 'undefined') {
+    lazyObserver = new IntersectionObserver(
+      (entries) => {
+        if (entries.some((e) => e.isIntersecting)) {
+          appendNextGalleryBatch();
+        }
+      },
+      { root: libraryScroll, rootMargin: '360px 0px' },
+    );
+    lazyObserver.observe(galleryLoadMore);
+  }
+  if (options.preserveScroll) {
+    libraryScroll.scrollTop = prevScroll;
+  }
+  updateBatchBar();
+}
+
+function appendNextGalleryBatch(batchSize = RENDER_BATCH_SIZE) {
+  if (renderedCount >= currentFiltered.length) {
+    galleryLoadMore.hidden = true;
+    return;
+  }
+  const nextEnd = Math.min(renderedCount + batchSize, currentFiltered.length);
   const fragment = document.createDocumentFragment();
-  filtered.forEach((item, idx) => {
+  for (let idx = renderedCount; idx < nextEnd; idx += 1) {
+    const item = currentFiltered[idx];
     fragment.appendChild(
       activeDensity === 'list' ? createResultRow(item, idx) : createResultCard(item, idx),
     );
-  });
+  }
   resultsList.appendChild(fragment);
+  renderedCount = nextEnd;
+  const remaining = currentFiltered.length - renderedCount;
+  galleryLoadMore.hidden = remaining <= 0;
+  if (remaining > 0) {
+    loadMoreCardsBtn.textContent = `加载更多影片（剩余 ${remaining} 部）`;
+  }
 }
+
+loadMoreCardsBtn.addEventListener('click', () => appendNextGalleryBatch());
 
 function createPosterPlaceholder(code) {
   const box = document.createElement('div');
@@ -1307,7 +1714,9 @@ function createResultCard(item, idx) {
   const query = resultSearchInput.value.trim();
   const card = document.createElement('article');
   const isJustSaved = Boolean(item.code && recentSavedCodes.has(item.code.toUpperCase()));
-  card.className = isJustSaved ? 'result-card card-just-saved' : 'result-card';
+  const isSelected = isSelectMode && selectedTitles.has(item.title);
+  card.className = `result-card${isJustSaved ? ' card-just-saved' : ''}${isSelected ? ' is-selected' : ''}`;
+  card.dataset.filmTitle = item.title;
   card.tabIndex = 0;
 
   const posterWrap = document.createElement('div');
@@ -1318,8 +1727,16 @@ function createResultCard(item, idx) {
   scrim.className = 'poster-scrim';
   posterWrap.appendChild(scrim);
 
+  if (isSelectMode) {
+    const check = document.createElement('span');
+    check.className = 'card-select-check';
+    check.innerHTML = ICONS.check;
+    posterWrap.appendChild(check);
+  }
+
   const badgesLeft = document.createElement('div');
   badgesLeft.className = 'poster-badges-left';
+  if (isSelectMode) badgesLeft.style.left = '36px';
   if (item.code) {
     const codeBadge = document.createElement('span');
     codeBadge.className = 'poster-code-badge';
@@ -1339,6 +1756,25 @@ function createResultCard(item, idx) {
   }
   posterWrap.appendChild(badgesLeft);
 
+  const topRight = document.createElement('div');
+  topRight.className = 'card-top-right';
+  const stateBadges = document.createElement('span');
+  stateBadges.className = 'card-state-group';
+  renderCardStateBadges(stateBadges, item);
+  topRight.appendChild(stateBadges);
+
+  const favBtn = document.createElement('button');
+  favBtn.type = 'button';
+  favBtn.className = `card-fav-btn${item.favorite ? ' is-active' : ''}`;
+  favBtn.title = item.favorite ? '取消收藏' : '加入收藏';
+  favBtn.innerHTML = item.favorite ? ICONS.starFilled : ICONS.star;
+  favBtn.addEventListener('click', (event) => {
+    event.stopPropagation();
+    toggleFilmFlag(item, 'favorite');
+  });
+  topRight.appendChild(favBtn);
+  posterWrap.appendChild(topRight);
+
   const topMag = largestMagnet(item);
   if (item.magnetLinks.length > 0) {
     const magBadge = document.createElement('span');
@@ -1349,7 +1785,7 @@ function createResultCard(item, idx) {
 
   const hoverActions = document.createElement('div');
   hoverActions.className = 'card-hover-actions';
-  if (topMag) {
+  if (topMag && !isSelectMode) {
     const quickCopy = document.createElement('button');
     quickCopy.type = 'button';
     quickCopy.className = 'card-quick-btn';
@@ -1361,11 +1797,19 @@ function createResultCard(item, idx) {
     const quickDl = document.createElement('button');
     quickDl.type = 'button';
     quickDl.className = 'card-quick-btn';
-    quickDl.innerHTML = `${ICONS.external}<span>下载</span>`;
-    quickDl.addEventListener('click', (event) => {
-      event.stopPropagation();
-      openMagnet(topMag.link);
-    });
+    if (isDownloaderConfigured()) {
+      quickDl.innerHTML = `${ICONS.send}<span>推送</span>`;
+      quickDl.addEventListener('click', (event) => {
+        event.stopPropagation();
+        pushMagnetsToDownloader([topMag.link], [item]);
+      });
+    } else {
+      quickDl.innerHTML = `${ICONS.external}<span>下载</span>`;
+      quickDl.addEventListener('click', (event) => {
+        event.stopPropagation();
+        openMagnet(topMag.link);
+      });
+    }
     hoverActions.append(quickCopy, quickDl);
   }
   posterWrap.appendChild(hoverActions);
@@ -1405,9 +1849,18 @@ function createResultCard(item, idx) {
   body.appendChild(metaRow);
 
   card.append(posterWrap, body);
-  card.addEventListener('click', () => openDetailByIndex(idx));
+  card.addEventListener('click', () => {
+    if (isSelectMode) {
+      toggleSelectItem(item, card);
+    } else {
+      openDetailByIndex(idx);
+    }
+  });
   card.addEventListener('keydown', (event) => {
-    if (event.key === 'Enter') openDetailByIndex(idx);
+    if (event.key === 'Enter') {
+      if (isSelectMode) toggleSelectItem(item, card);
+      else openDetailByIndex(idx);
+    }
   });
   return card;
 }
@@ -1415,8 +1868,17 @@ function createResultCard(item, idx) {
 function createResultRow(item, idx) {
   const query = resultSearchInput.value.trim();
   const row = document.createElement('article');
-  row.className = 'result-row';
+  const isSelected = isSelectMode && selectedTitles.has(item.title);
+  row.className = `result-row${isSelected ? ' is-selected' : ''}`;
+  row.dataset.filmTitle = item.title;
   row.tabIndex = 0;
+
+  if (isSelectMode) {
+    const check = document.createElement('span');
+    check.className = 'row-select-check';
+    check.innerHTML = ICONS.check;
+    row.appendChild(check);
+  }
 
   const thumb = document.createElement('div');
   thumb.className = 'row-thumb';
@@ -1447,6 +1909,17 @@ function createResultRow(item, idx) {
 
   const actions = document.createElement('div');
   actions.className = 'row-actions';
+  const rowFavBtn = document.createElement('button');
+  rowFavBtn.type = 'button';
+  rowFavBtn.className = `btn-secondary btn-xs row-fav-btn${item.favorite ? ' is-active' : ''}`;
+  rowFavBtn.title = item.favorite ? '取消收藏' : '加入收藏';
+  rowFavBtn.innerHTML = item.favorite ? ICONS.starFilled : ICONS.star;
+  rowFavBtn.addEventListener('click', (event) => {
+    event.stopPropagation();
+    toggleFilmFlag(item, 'favorite');
+  });
+  actions.appendChild(rowFavBtn);
+
   const topMag = largestMagnet(item);
   if (topMag) {
     const sizeBadge = document.createElement('span');
@@ -1464,6 +1937,18 @@ function createResultRow(item, idx) {
     });
     actions.appendChild(copyBtn);
 
+    if (isDownloaderConfigured()) {
+      const pushBtn = document.createElement('button');
+      pushBtn.type = 'button';
+      pushBtn.className = 'btn-accent btn-xs';
+      pushBtn.innerHTML = `${ICONS.send}<span>推送</span>`;
+      pushBtn.addEventListener('click', (event) => {
+        event.stopPropagation();
+        pushMagnetsToDownloader([topMag.link], [item]);
+      });
+      actions.appendChild(pushBtn);
+    }
+
     const openBtn = document.createElement('button');
     openBtn.type = 'button';
     openBtn.className = 'btn-secondary btn-xs';
@@ -1476,9 +1961,15 @@ function createResultRow(item, idx) {
   }
 
   row.append(thumb, main, actions);
-  row.addEventListener('click', () => openDetailByIndex(idx));
+  row.addEventListener('click', () => {
+    if (isSelectMode) toggleSelectItem(item, row);
+    else openDetailByIndex(idx);
+  });
   row.addEventListener('keydown', (event) => {
-    if (event.key === 'Enter') openDetailByIndex(idx);
+    if (event.key === 'Enter') {
+      if (isSelectMode) toggleSelectItem(item, row);
+      else openDetailByIndex(idx);
+    }
   });
   return row;
 }
@@ -1791,20 +2282,40 @@ function openDetailByIndex(index) {
       const openBtn = document.createElement('button');
       openBtn.type = 'button';
       openBtn.className = 'btn-secondary btn-xs';
-      openBtn.innerHTML = `${ICONS.external}<span>下载</span>`;
+      openBtn.innerHTML = `${ICONS.external}<span>打开</span>`;
       openBtn.addEventListener('click', () => openMagnet(magnet.link));
 
-      row.append(size, link, copyBtn, openBtn);
+      row.append(size, link, copyBtn);
+      if (isDownloaderConfigured()) {
+        const pushBtn = document.createElement('button');
+        pushBtn.type = 'button';
+        pushBtn.className = 'btn-accent btn-xs';
+        pushBtn.innerHTML = `${ICONS.send}<span>推送</span>`;
+        pushBtn.addEventListener('click', () => pushMagnetsToDownloader([magnet.link], [item]));
+        row.appendChild(pushBtn);
+      }
+      row.appendChild(openBtn);
       detailMagnetList.appendChild(row);
     });
   }
 
   copyDetailFirstButton.disabled = magnets.length === 0;
+  pushDetailFirstButton.disabled = magnets.length === 0;
   copyDetailAllButton.disabled = magnets.length === 0;
   openDetailFirstButton.disabled = magnets.length === 0;
+  syncDetailFlagButtons(item);
 
   detailModal.classList.add('open');
   detailModal.setAttribute('aria-hidden', 'false');
+}
+
+function syncDetailFlagButtons(item) {
+  if (!item) return;
+  detailFavBtn.classList.toggle('is-active', Boolean(item.favorite));
+  detailFavIcon.innerHTML = item.favorite ? ICONS.starFilled : ICONS.star;
+  detailFavText.textContent = item.favorite ? '已收藏' : '收藏';
+  detailWatchedBtn.classList.toggle('is-watched', Boolean(item.watched));
+  detailWatchedText.textContent = item.watched ? '已看过' : '标已看';
 }
 
 function closeDetailModal() {
@@ -1819,9 +2330,23 @@ detailNextBtn.addEventListener('click', () => openDetailByIndex(activeDetailInde
 modalBackdrop.addEventListener('click', closeDetailModal);
 closeDetailModalButton.addEventListener('click', closeDetailModal);
 
+detailFavBtn.addEventListener('click', () => {
+  if (activeDetailItem) toggleFilmFlag(activeDetailItem, 'favorite');
+});
+detailWatchedBtn.addEventListener('click', () => {
+  if (activeDetailItem) toggleFilmFlag(activeDetailItem, 'watched');
+});
+detailDeleteBtn.addEventListener('click', () => {
+  if (activeDetailItem) openDeleteConfirm([activeDetailItem.title]);
+});
+
 copyDetailFirstButton.addEventListener('click', () => {
   const first = activeDetailItem?.magnetLinks?.[0]?.link || '';
   if (first) copyText(first);
+});
+pushDetailFirstButton.addEventListener('click', () => {
+  const first = activeDetailItem?.magnetLinks?.[0]?.link || '';
+  if (first) pushMagnetsToDownloader([first], [activeDetailItem]);
 });
 copyDetailAllButton.addEventListener('click', () => {
   const all = (activeDetailItem?.magnetLinks || []).map((m) => m.link).join('\n');
@@ -1831,6 +2356,333 @@ openDetailFirstButton.addEventListener('click', () => {
   const first = activeDetailItem?.magnetLinks?.[0]?.link || '';
   if (first) openMagnet(first);
 });
+
+/* ═══ P1: Film Flags (Favorite / Watched), Multi-Select, Delete & Downloader RPC ═══ */
+function renderCardStateBadges(container, item) {
+  container.innerHTML = '';
+  if (item.watched) {
+    const pill = document.createElement('span');
+    pill.className = 'card-state-pill';
+    pill.textContent = '已看';
+    container.appendChild(pill);
+  }
+  if (item.downloaded) {
+    const pill = document.createElement('span');
+    pill.className = 'card-state-pill pushed';
+    pill.textContent = '已推';
+    container.appendChild(pill);
+  }
+}
+
+function syncCardFlagsInPlace(item) {
+  for (const el of resultsList.children) {
+    if (el.dataset.filmTitle !== item.title) continue;
+    const favBtn = el.querySelector('.card-fav-btn, .row-fav-btn');
+    if (favBtn) {
+      favBtn.classList.toggle('is-active', Boolean(item.favorite));
+      favBtn.title = item.favorite ? '取消收藏' : '加入收藏';
+      favBtn.innerHTML = item.favorite ? ICONS.starFilled : ICONS.star;
+    }
+    const badges = el.querySelector('.card-state-group');
+    if (badges) renderCardStateBadges(badges, item);
+  }
+}
+
+async function toggleFilmFlag(item, field) {
+  const dir = resultDirInput.value.trim() || getValue('output');
+  const nextVal = !item[field];
+  item[field] = nextVal;
+  updateScopeCounts();
+  if (activeDetailItem && activeDetailItem.title === item.title) {
+    syncDetailFlagButtons(item);
+  }
+  const scopeAffected =
+    (activeScope === 'favorite' && field === 'favorite') ||
+    (activeScope === 'watched' && field === 'watched');
+  if (scopeAffected) {
+    renderResults({ minRendered: renderedCount, preserveScroll: true });
+  } else {
+    syncCardFlagsInPlace(item);
+  }
+  if (dir) {
+    const payload = {
+      targetPath: dir,
+      title: item.title,
+      favorite: field === 'favorite' ? nextVal : null,
+      watched: field === 'watched' ? nextVal : null,
+      downloaded: field === 'downloaded' ? nextVal : null,
+    };
+    const res = await window.javLauncher.updateFilmState(payload);
+    if (!res.ok) {
+      item[field] = !nextVal;
+      updateScopeCounts();
+      if (activeDetailItem && activeDetailItem.title === item.title) {
+        syncDetailFlagButtons(item);
+      }
+      if (scopeAffected) {
+        renderResults({ minRendered: renderedCount, preserveScroll: true });
+      } else {
+        syncCardFlagsInPlace(item);
+      }
+      showToast(res.error || '保存状态失败', res.alreadyRunning ? 'warn' : 'error');
+      return;
+    }
+  }
+  if (field === 'favorite') {
+    showToast(nextVal ? `已收藏 ${item.code || item.title}` : '已取消收藏', 'info');
+  } else if (field === 'watched') {
+    showToast(nextVal ? '已标记为看过' : '已取消已看标记', 'info');
+  }
+}
+
+function setSelectMode(enabled) {
+  isSelectMode = Boolean(enabled);
+  if (!isSelectMode) selectedTitles.clear();
+  views.library.classList.toggle('select-mode-active', isSelectMode);
+  updateBatchBar();
+  renderResults();
+}
+
+function toggleSelectItem(item, el) {
+  if (selectedTitles.has(item.title)) {
+    selectedTitles.delete(item.title);
+    el?.classList.remove('is-selected');
+  } else {
+    selectedTitles.add(item.title);
+    el?.classList.add('is-selected');
+  }
+  updateBatchBar();
+}
+
+function updateBatchBar() {
+  batchActionBar.hidden = !isSelectMode;
+  const count = selectedTitles.size;
+  batchSelectedCount.textContent = `已选 ${count} 部`;
+  const disabled = count === 0;
+  batchCopyBtn.disabled = disabled;
+  batchExportBtn.disabled = disabled;
+  batchPushBtn.disabled = disabled;
+  batchDeleteBtn.disabled = disabled;
+}
+
+toggleSelectModeBtn.addEventListener('click', () => setSelectMode(!isSelectMode));
+batchExitBtn.addEventListener('click', () => setSelectMode(false));
+batchSelectAllBtn.addEventListener('click', () => {
+  currentFiltered.forEach((item) => selectedTitles.add(item.title));
+  renderResults();
+});
+batchClearSelBtn.addEventListener('click', () => {
+  selectedTitles.clear();
+  renderResults();
+});
+
+function getSelectedItems() {
+  return currentFiltered.filter((item) => selectedTitles.has(item.title));
+}
+
+batchCopyBtn.addEventListener('click', () => {
+  const magnets = getSelectedItems()
+    .map((item) => largestMagnet(item)?.link)
+    .filter(Boolean);
+  if (magnets.length === 0) return showToast('已选影片均没有磁力链接', 'warn');
+  copyText(magnets.join('\n'), `已复制 ${magnets.length} 条精选磁力`);
+});
+
+batchExportBtn.addEventListener('click', async () => {
+  const items = getSelectedItems();
+  const lines = [];
+  let exportedCount = 0;
+  items.forEach((item) => {
+    if (!item.magnetLinks?.length) return;
+    exportedCount += 1;
+    const label = [item.code, ...(item.actress || [])].filter(Boolean).join(' - ') || item.title;
+    lines.push(`# ${label}`);
+    item.magnetLinks.forEach((m) => lines.push(m.link));
+    lines.push('');
+  });
+  if (lines.length === 0) return showToast('已选影片没有可导出的磁力链接', 'warn');
+  const saveResult = await window.javLauncher.saveFileDialog(`selected_${exportedCount}_magnets.txt`);
+  if (!saveResult.ok) return;
+  const writeResult = await window.javLauncher.writeFile(saveResult.filePath, lines.join('\n'));
+  if (writeResult.ok) {
+    showToast(`已导出 ${exportedCount} 部已选影片的磁力`, 'success');
+  } else {
+    showToast(writeResult.error || '导出失败', 'error');
+  }
+});
+
+batchPushBtn.addEventListener('click', () => {
+  const items = getSelectedItems();
+  const magnets = items.map((item) => largestMagnet(item)?.link).filter(Boolean);
+  if (magnets.length === 0) return showToast('已选影片均没有磁力链接', 'warn');
+  pushMagnetsToDownloader(magnets, items);
+});
+
+batchDeleteBtn.addEventListener('click', () => {
+  const titles = Array.from(selectedTitles);
+  if (titles.length > 0) openDeleteConfirm(titles);
+});
+
+function openDeleteConfirm(titles) {
+  pendingDeleteTitles = titles;
+  deleteConfirmTitle.textContent =
+    titles.length === 1 ? '确认删除这部影片？' : `确认删除已选的 ${titles.length} 部影片？`;
+  deleteConfirmDesc.textContent =
+    titles.length === 1
+      ? `将从 filmData.json 中移除「${titles[0]}」。`
+      : `将从当前片库的 filmData.json 中移除这 ${titles.length} 条记录。`;
+  deleteConfirmModal.classList.add('open');
+  deleteConfirmModal.setAttribute('aria-hidden', 'false');
+}
+
+function closeDeleteModal() {
+  deleteConfirmModal.classList.remove('open');
+  deleteConfirmModal.setAttribute('aria-hidden', 'true');
+  pendingDeleteTitles = [];
+}
+
+closeDeleteModalBtn.addEventListener('click', closeDeleteModal);
+cancelDeleteBtn.addEventListener('click', closeDeleteModal);
+deleteConfirmBackdrop.addEventListener('click', closeDeleteModal);
+
+confirmDeleteBtn.addEventListener('click', async () => {
+  const titles = [...pendingDeleteTitles];
+  const deletePosters = deletePostersCheckbox.checked;
+  const targetPath = resultDirInput.value.trim() || getValue('output');
+  closeDeleteModal();
+  if (!targetPath || titles.length === 0) return;
+
+  const res = await window.javLauncher.deleteFilms({ targetPath, titles, deletePosters });
+  if (!res.ok) {
+    showToast(res.error || '删除失败', 'error');
+    return;
+  }
+  const removedSet = new Set(titles);
+  resultItems = resultItems.filter((item) => !removedSet.has(item.title));
+  titles.forEach((t) => selectedTitles.delete(t));
+  if (activeDetailItem && removedSet.has(activeDetailItem.title)) {
+    closeDetailModal();
+  }
+  buildActressFilter();
+  updateScopeCounts();
+  updateDashboard();
+  renderResults();
+  showToast(res.message || `已删除 ${titles.length} 部影片`, 'success');
+});
+
+/* Downloader RPC Settings & Push */
+function applyDlKindUI(kind) {
+  const isAria2 = kind === 'aria2';
+  dlKindButtons.forEach((btn) => btn.classList.toggle('active', btn.dataset.dlKind === kind));
+  dlQbAuthRow.hidden = isAria2;
+  dlCategoryField.hidden = isAria2;
+  dlAriaTokenRow.hidden = !isAria2;
+  dlUrlInput.placeholder = isAria2 ? 'http://127.0.0.1:6800/jsonrpc' : 'http://127.0.0.1:8080';
+}
+
+function readDownloaderForm() {
+  const activeBtn = Array.from(dlKindButtons).find((btn) => btn.classList.contains('active'));
+  return {
+    kind: activeBtn?.dataset.dlKind === 'aria2' ? 'aria2' : 'qbittorrent',
+    url: dlUrlInput.value.trim(),
+    username: dlUsernameInput.value.trim(),
+    password: dlPasswordInput.value,
+    token: dlTokenInput.value.trim(),
+    savePath: dlSavePathInput.value.trim(),
+    category: dlCategoryInput.value.trim(),
+  };
+}
+
+function openDownloaderModal() {
+  applyDlKindUI(downloaderConfig.kind || 'qbittorrent');
+  dlUrlInput.value = downloaderConfig.url || '';
+  dlUsernameInput.value = downloaderConfig.username || '';
+  dlPasswordInput.value = downloaderConfig.password || '';
+  dlTokenInput.value = downloaderConfig.token || '';
+  dlSavePathInput.value = downloaderConfig.savePath || '';
+  dlCategoryInput.value = downloaderConfig.category || '';
+  dlTestStatus.hidden = true;
+  downloaderModal.classList.add('open');
+  downloaderModal.setAttribute('aria-hidden', 'false');
+}
+
+function closeDownloaderModal() {
+  downloaderModal.classList.remove('open');
+  downloaderModal.setAttribute('aria-hidden', 'true');
+}
+
+downloaderBtn.addEventListener('click', openDownloaderModal);
+closeDownloaderModalBtn.addEventListener('click', closeDownloaderModal);
+cancelDownloaderBtn.addEventListener('click', closeDownloaderModal);
+downloaderBackdrop.addEventListener('click', closeDownloaderModal);
+dlKindButtons.forEach((btn) => {
+  btn.addEventListener('click', () => {
+    applyDlKindUI(btn.dataset.dlKind);
+    dlTestStatus.hidden = true;
+  });
+});
+
+testDownloaderBtn.addEventListener('click', async () => {
+  const cfg = readDownloaderForm();
+  dlTestStatus.hidden = false;
+  dlTestStatus.className = 'dl-test-status';
+  dlTestStatus.textContent = '正在测试连接...';
+  testDownloaderBtn.disabled = true;
+  const res = await window.javLauncher.testDownloader(cfg);
+  testDownloaderBtn.disabled = false;
+  if (res.ok) {
+    dlTestStatus.className = 'dl-test-status ok';
+    dlTestStatus.textContent = res.message || '连接成功';
+  } else {
+    dlTestStatus.className = 'dl-test-status err';
+    dlTestStatus.textContent = res.error || '连接失败';
+  }
+});
+
+saveDownloaderBtn.addEventListener('click', async () => {
+  const cfg = readDownloaderForm();
+  downloaderConfig = cfg;
+  syncDownloaderIndicator();
+  const res = await window.javLauncher.saveDownloaderConfig(cfg);
+  if (res.ok) {
+    closeDownloaderModal();
+    renderResults();
+    showToast('已保存下载器推送配置', 'success');
+  } else {
+    showToast(res.error || '保存配置失败', 'error');
+  }
+});
+
+async function pushMagnetsToDownloader(magnets, relatedItems = []) {
+  if (!isDownloaderConfigured()) {
+    openDownloaderModal();
+    showToast('请先配置 qBittorrent 或 Aria2 服务地址', 'info');
+    return;
+  }
+  const res = await window.javLauncher.pushToDownloader({
+    config: downloaderConfig,
+    magnets,
+  });
+  if (res.ok) {
+    showToast(res.message || `已推送 ${magnets.length} 条磁力`, 'success');
+    appendLog('open', res.message || `已推送 ${magnets.length} 条磁力`, new Date().toLocaleTimeString());
+    const dir = resultDirInput.value.trim() || getValue('output');
+    if (dir && relatedItems.length > 0) {
+      for (const item of relatedItems) {
+        if (!item.downloaded) {
+          item.downloaded = true;
+          syncCardFlagsInPlace(item);
+          window.javLauncher
+            .updateFilmState({ targetPath: dir, title: item.title, favorite: null, watched: null, downloaded: true })
+            .catch(() => {});
+        }
+      }
+    }
+  } else {
+    showToast(res.error || '推送下载器失败', 'error');
+    appendLog('error', res.error || '推送下载器失败', new Date().toLocaleTimeString());
+  }
+}
 
 detailPoster.addEventListener('click', () => {
   if (!activeDetailItem?.imageUrl) return;
@@ -1860,8 +2712,15 @@ document.addEventListener('keydown', (event) => {
 
   if (event.key === 'Escape') {
     if (posterLightbox.classList.contains('open')) return closeLightbox();
+    if (deleteConfirmModal.classList.contains('open')) return closeDeleteModal();
+    if (downloaderModal.classList.contains('open')) return closeDownloaderModal();
     if (detailModal.classList.contains('open')) return closeDetailModal();
     if (logDrawerWrap.classList.contains('open')) return closeLogDrawer();
+    if (!recentDirsMenu.hidden) {
+      recentDirsMenu.hidden = true;
+      return;
+    }
+    if (isSelectMode) return setSelectMode(false);
     return;
   }
 

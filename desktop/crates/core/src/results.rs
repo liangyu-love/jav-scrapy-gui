@@ -31,6 +31,9 @@ pub struct GalleryItem {
     pub release_date: Option<String>,
     pub tags: Vec<String>,
     pub hot_score: u32,
+    pub favorite: bool,
+    pub watched: bool,
+    pub downloaded: bool,
 }
 
 pub fn load_gallery(dir: &Path) -> Gallery {
@@ -149,6 +152,9 @@ fn normalize_film(film: FilmData, index: usize, images: &[ImageFile]) -> Gallery
         release_date: film.release_date,
         tags: film.tags,
         hot_score,
+        favorite: film.favorite,
+        watched: film.watched,
+        downloaded: film.downloaded,
     }
 }
 
@@ -303,9 +309,7 @@ mod tests {
                 }],
                 category: vec!["剧情".into()],
                 actress: vec!["演员甲".into()],
-                release_date: None,
-                tags: vec![],
-                hot_score: None,
+                ..FilmData::default()
             },
         )
         .unwrap();

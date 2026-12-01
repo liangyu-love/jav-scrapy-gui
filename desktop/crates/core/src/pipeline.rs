@@ -10,7 +10,8 @@ use tokio_util::sync::CancellationToken;
 use crate::antiblock::{load_anti_block_urls, merge_anti_block_urls, urls_from_html};
 use crate::cloudflare::{browser_missing_message, collect_cookies, find_browser};
 use crate::config::{
-    direct_film_url, index_page_url, referer_for, search_star_url, CrawlArgs, CrawlOptions,
+    direct_film_url, index_page_url, index_page_url_with_mode, referer_for,
+    search_star_url_with_mode, CrawlArgs, CrawlOptions,
 };
 use crate::error::{Error, Result};
 use crate::files::{
@@ -429,13 +430,19 @@ async fn run_index_crawl(
             format!("起始页码: 第 {} 页", options.start_page),
         );
     }
+    if options.uncensored {
+        log(&tx, LogLevel::Info, "抓取分区: 无码区 (/uncensored)");
+    }
+    if options.sub_only {
+        log(&tx, LogLevel::Info, "字幕过滤: 仅抓取含中文字幕标签的作品");
+    }
 
     // If searching a person/actress name, try resolving her dedicated /star/<id> page first.
     let mut effective_base = options.base.clone();
     let mut effective_search = options.search.clone();
     if let Some(keyword) = options.search.as_deref() {
         if looks_like_person_name(keyword) {
-            let star_search = search_star_url(&options.base, keyword);
+            let star_search = search_star_url_with_mode(&options.base, keyword, options.uncensored);
             log(
                 &tx,
                 LogLevel::Debug,
@@ -524,7 +531,12 @@ async fn run_index_crawl(
                         _ = tokio::time::sleep(delay) => {}
                     }
                 }
-                let page_url = index_page_url(&effective_base, effective_search.as_deref(), page);
+                let page_url = index_page_url_with_mode(
+                    &effective_base,
+                    effective_search.as_deref(),
+                    page,
+                    options.uncensored,
+                );
                 log(&tx, LogLevel::Info, format!("正在抓取第{page}页: {page_url}"));
                 let html = match client.get_text(&page_url, false, &cancel).await {
                     Ok(html) => html,
@@ -555,6 +567,11 @@ async fn run_index_crawl(
                         continue;
                     }
                     if options.skip_existing && is_card_existing(&resolved, existing_codes) {
+                        skipped += 1;
+                        page_skipped += 1;
+                        continue;
+                    }
+                    if options.sub_only && !card.tags.iter().any(|t| t.contains("字幕")) {
                         skipped += 1;
                         page_skipped += 1;
                         continue;
@@ -770,6 +787,238 @@ pub async fn update_antiblock(
         saved: total as u64,
     });
     Ok(total)
+}
+
+/// Scan an existing gallery directory and download covers for films that currently lack a local poster.
+pub async fn repair_posters(
+    options: CrawlOptions,
+    cancel: CancellationToken,
+    tx: mpsc::UnboundedSender<EngineEvent>,
+) -> Result<CrawlSummary> {
+    let gallery = crate::results::load_gallery(&options.output);
+    if !gallery.ok {
+        return Err(emit_fail(
+            &tx,
+            gallery
+                .error
+                .unwrap_or_else(|| "未能读取片库 filmData.json".to_string()),
+        ));
+    }
+    let missing: Vec<(String, String)> = gallery
+        .items
+        .into_iter()
+        .filter(|item| item.image_path.is_none())
+        .filter_map(|item| {
+            let code = if !item.code.trim().is_empty() {
+                item.code
+            } else {
+                extract_film_code(&item.title)?
+            };
+            Some((item.title, code))
+        })
+        .collect();
+
+    let target = missing.len() as u64;
+    let started_at = Instant::now();
+    if missing.is_empty() {
+        log(&tx, LogLevel::Info, "片库内所有影片均已有本地封面，无需补全");
+        emit_progress(&tx, started_at, 0, 0, 0, 0, 0, 1, None, "done");
+        let _ = tx.send(EngineEvent::Finished { saved: 0 });
+        return Ok(CrawlSummary {
+            saved: 0,
+            scheduled: 0,
+            skipped: 0,
+            failed: 0,
+        });
+    }
+
+    log(
+        &tx,
+        LogLevel::Info,
+        format!("检测到 {target} 部影片缺少本地封面，开始自动补全..."),
+    );
+    let client = HttpClient::new(&options, None)
+        .map_err(|error| emit_fail(&tx, error))?
+        .with_events(tx.clone());
+    let concurrency = stage_limits(options.parallel).detail.max(1);
+    let semaphore = Arc::new(Semaphore::new(concurrency));
+    let mut tasks: JoinSet<DetailOutcome> = JoinSet::new();
+    let mut pending: VecDeque<(String, String)> = missing.into();
+    let mut saved = 0u64;
+    let mut skipped = 0u64;
+    let mut failed = 0u64;
+    let mut scheduled = 0u64;
+    let mut in_flight = 0usize;
+
+    emit_progress(&tx, started_at, 0, target, 0, 0, 0, 1, None, "fetching");
+
+    loop {
+        if cancel.is_cancelled() {
+            break;
+        }
+        let budget = concurrency.saturating_sub(in_flight);
+        for _ in 0..budget {
+            let Some((title, code)) = pending.pop_front() else {
+                break;
+            };
+            scheduled += 1;
+            in_flight += 1;
+            let permit = semaphore.clone();
+            let client = client.clone_handle();
+            let base = options.base.clone();
+            let output = options.output.clone();
+            let tx = tx.clone();
+            let cancel = cancel.clone();
+            tasks.spawn(async move {
+                let Ok(_permit) = permit.acquire().await else {
+                    return DetailOutcome::Skipped;
+                };
+                if cancel.is_cancelled() {
+                    return DetailOutcome::Skipped;
+                }
+                repair_single_poster(client, title, code, base, output, tx, cancel).await
+            });
+        }
+
+        if in_flight > 0 {
+            tokio::select! {
+                _ = cancel.cancelled() => break,
+                joined = tasks.join_next() => {
+                    match joined {
+                        Some(Ok(outcome)) => {
+                            in_flight = in_flight.saturating_sub(1);
+                            let mut last_title = None;
+                            match outcome {
+                                DetailOutcome::Saved(title) => {
+                                    saved += 1;
+                                    let code = extract_film_code(&title);
+                                    let _ = tx.send(EngineEvent::FilmSaved {
+                                        title: title.clone(),
+                                        code,
+                                        saved,
+                                    });
+                                    last_title = Some(title);
+                                }
+                                DetailOutcome::Skipped => skipped += 1,
+                                DetailOutcome::Failed => failed += 1,
+                            }
+                            emit_progress(
+                                &tx,
+                                started_at,
+                                saved,
+                                target,
+                                skipped,
+                                failed,
+                                in_flight,
+                                1,
+                                last_title,
+                                "fetching",
+                            );
+                        }
+                        Some(Err(_)) => {
+                            in_flight = in_flight.saturating_sub(1);
+                            failed += 1;
+                        }
+                        None => in_flight = 0,
+                    }
+                }
+            }
+        } else {
+            break;
+        }
+    }
+
+    while tasks.join_next().await.is_some() {}
+    if cancel.is_cancelled() {
+        let _ = tx.send(EngineEvent::Cancelled);
+        return Ok(CrawlSummary {
+            saved,
+            scheduled,
+            skipped,
+            failed,
+        });
+    }
+
+    emit_progress(&tx, started_at, saved, target, skipped, failed, 0, 1, None, "done");
+    log(
+        &tx,
+        LogLevel::Info,
+        format!("封面补全完成：成功补全 {saved} 张，跳过 {skipped}，失败 {failed}"),
+    );
+    let _ = tx.send(EngineEvent::Finished { saved });
+    Ok(CrawlSummary {
+        saved,
+        scheduled,
+        skipped,
+        failed,
+    })
+}
+
+async fn repair_single_poster(
+    client: HttpClient,
+    title: String,
+    code: String,
+    base: String,
+    output: std::path::PathBuf,
+    tx: mpsc::UnboundedSender<EngineEvent>,
+    cancel: CancellationToken,
+) -> DetailOutcome {
+    let direct_url = direct_film_url(&base, &code);
+    let mut metadata_opt = None;
+    if let Ok(html) = client.get_text(&direct_url, false, &cancel).await {
+        if let Ok(meta) = parse_metadata(&html) {
+            metadata_opt = Some(meta);
+        }
+    }
+    if metadata_opt.is_none() && !cancel.is_cancelled() {
+        for uncensored in [false, true] {
+            if cancel.is_cancelled() || metadata_opt.is_some() {
+                break;
+            }
+            let search_url = index_page_url_with_mode(&base, Some(&code), 1, uncensored);
+            if let Ok(html) = client.get_text(&search_url, false, &cancel).await {
+                let cards = parse_page_cards(&html);
+                let target_upper = code.to_ascii_uppercase();
+                if let Some(card) = cards
+                    .iter()
+                    .find(|card| {
+                        let resolved = resolve_link(&search_url, &card.href);
+                        extract_code_from_url(&resolved)
+                            .map(|c| c == target_upper)
+                            .unwrap_or(false)
+                    })
+                    .or_else(|| cards.first())
+                {
+                    let link = resolve_link(&search_url, &card.href);
+                    if let Ok(detail_html) = client.get_text(&link, false, &cancel).await {
+                        if let Ok(meta) = parse_metadata(&detail_html) {
+                            metadata_opt = Some(meta);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    let Some(metadata) = metadata_opt else {
+        log(&tx, LogLevel::Warn, format!("未能找到封面源: {code}"));
+        return DetailOutcome::Failed;
+    };
+    let url = image_url(&base, &metadata.img);
+    let path = output.join(poster_filename(&title));
+    let referer = referer_for(&base);
+    match client.download(&url, &path, &referer, &cancel).await {
+        Ok(true) => {
+            log(&tx, LogLevel::Info, format!("已补全封面: {title}"));
+            DetailOutcome::Saved(title)
+        }
+        Ok(false) => DetailOutcome::Skipped,
+        Err(error) => {
+            if !cancel.is_cancelled() {
+                log(&tx, LogLevel::Warn, format!("补全封面失败: {title}: {error}"));
+            }
+            DetailOutcome::Failed
+        }
+    }
 }
 
 fn is_card_existing(resolved_url: &str, existing_codes: &HashSet<String>) -> bool {
@@ -1012,6 +1261,7 @@ async fn finalize_metadata(
         release_date: card.release_date,
         tags: card.tags,
         hot_score: Some(hot_score),
+        ..FilmData::default()
     };
     let (reply_tx, reply_rx) = oneshot::channel();
     if file_tx

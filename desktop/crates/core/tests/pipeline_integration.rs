@@ -501,9 +501,7 @@ async fn skips_existing_films_incrementally_without_refetching_details() {
             }],
             category: vec!["Drama".into()],
             actress: vec!["Actor A".into()],
-            release_date: None,
-            tags: vec![],
-            hot_score: None,
+            ..jav_core::FilmData::default()
         },
     )
     .unwrap();
@@ -576,12 +574,7 @@ async fn crawls_batch_codes_with_direct_and_search_fallback() {
         dir.path(),
         &jav_core::FilmData {
             title: "OLD-001 Already There".into(),
-            magnet_links: vec![],
-            category: vec![],
-            actress: vec![],
-            release_date: None,
-            tags: vec![],
-            hot_score: None,
+            ..jav_core::FilmData::default()
         },
     )
     .unwrap();
@@ -660,12 +653,7 @@ async fn skips_more_than_five_existing_pages_and_reaches_new_film() {
             dir.path(),
             &jav_core::FilmData {
                 title: format!("OLD-10{num} Existing"),
-                magnet_links: vec![],
-                category: vec![],
-                actress: vec![],
-                release_date: None,
-                tags: vec![],
-                hot_score: None,
+                ..jav_core::FilmData::default()
             },
         )
         .unwrap();
@@ -683,4 +671,73 @@ async fn skips_more_than_five_existing_pages_and_reaches_new_film() {
 
     let films = read_films(dir.path()).unwrap();
     assert!(films.iter().any(|f| f.title.starts_with("NEW-707")));
+}
+
+#[tokio::test]
+async fn filters_sub_only_and_repairs_missing_posters() {
+    let server = start_mock_server(move |path, _req| {
+        if path == "/uncensored" {
+            return (
+                200,
+                "text/html",
+                r#"<html><body>
+                    <a class="movie-box" href="/RAW-001"><div class="item-tag"><button>高清</button></div></a>
+                    <a class="movie-box" href="/SUB-002"><div class="item-tag"><button>字幕</button></div></a>
+                </body></html>"#
+                    .as_bytes()
+                    .to_vec(),
+            );
+        }
+        if path == "/uncensored/page/2" {
+            return (200, "text/html", b"<html><body></body></html>".to_vec());
+        }
+        if path == "/SUB-002" {
+            return (
+                200,
+                "text/html",
+                br#"<html><body><h3>SUB-002 Subtitled</h3><script>var gid=202; var uc=0; var img='/pics/sub002.jpg';</script></body></html>"#
+                    .to_vec(),
+            );
+        }
+        if path.starts_with("/ajax/uncledatoolsbyajax.php") {
+            return (
+                200,
+                "text/html",
+                br#"<a href="magnet:?xt=urn:btih:SUB002&dn=SUB-002">4.00GB</a>"#.to_vec(),
+            );
+        }
+        if path == "/pics/sub002.jpg" {
+            return (200, "image/jpeg", b"REPAIREDJPGDATA".to_vec());
+        }
+        (404, "text/plain", b"not found".to_vec())
+    })
+    .await;
+
+    let dir = tempfile::tempdir().unwrap();
+    let mut options = base_options(server.base_url.clone(), dir.path().to_path_buf());
+    options.uncensored = true;
+    options.sub_only = true;
+    options.skip_images = true;
+
+    let (tx, _rx) = mpsc::unbounded_channel();
+    let summary = crawl(options.clone(), CancellationToken::new(), tx).await.unwrap();
+    assert_eq!(summary.saved, 1);
+    assert_eq!(summary.skipped, 1);
+
+    // Gallery initially has no poster because skip_images=true.
+    let before = load_gallery(dir.path());
+    assert_eq!(before.total, 1);
+    assert!(before.items[0].image_path.is_none());
+
+    // Now repair missing posters!
+    let mut repair_opts = options;
+    repair_opts.skip_images = false;
+    let (tx2, _rx2) = mpsc::unbounded_channel();
+    let repaired = jav_core::repair_posters(repair_opts, CancellationToken::new(), tx2)
+        .await
+        .unwrap();
+    assert_eq!(repaired.saved, 1);
+
+    let after = load_gallery(dir.path());
+    assert!(after.items[0].image_path.is_some());
 }

@@ -2,8 +2,8 @@ use std::process::ExitCode;
 
 use clap::{Parser, Subcommand};
 use jav_core::{
-    crawl, parse_crawl_args, prepare_crawl, prepare_update, update_antiblock, CrawlArgs, EngineEvent,
-    LogLevel,
+    crawl, parse_crawl_args, prepare_crawl, prepare_update, repair_posters, update_antiblock,
+    CrawlArgs, EngineEvent, LogLevel,
 };
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
@@ -21,6 +21,8 @@ enum Command {
     Crawl(CrawlArgs),
     /// 更新防屏蔽地址
     Update,
+    /// 补全片库缺失封面
+    RepairPosters(CrawlArgs),
 }
 
 fn wants_help(args: &[String]) -> bool {
@@ -46,6 +48,15 @@ async fn main() -> ExitCode {
                 ExitCode::SUCCESS
             } else {
                 run_crawl(&argv).await
+            }
+        }
+        Some("repair-posters") => {
+            argv.remove(0);
+            if wants_help(&argv) {
+                let _ = Cli::parse_from(["jav", "repair-posters", "--help"]);
+                ExitCode::SUCCESS
+            } else {
+                run_repair_posters(&argv).await
             }
         }
         Some("--help") | Some("-h") | Some("help") => {
@@ -81,6 +92,22 @@ async fn run_update() -> ExitCode {
     run_job(options.debug, |cancel, tx| {
         let options = options_clone(&options);
         async move { update_antiblock(options, cancel, tx).await.map(|_| ()) }
+    })
+    .await
+}
+
+async fn run_repair_posters(args: &[String]) -> ExitCode {
+    let parsed = match parse_crawl_args(args) {
+        Ok(parsed) => parsed,
+        Err(error) => {
+            eprintln!("{error}");
+            return ExitCode::from(2);
+        }
+    };
+    let options = prepare_crawl(parsed);
+    run_job(options.debug, |cancel, tx| {
+        let options = options_clone(&options);
+        async move { repair_posters(options, cancel, tx).await.map(|_| ()) }
     })
     .await
 }

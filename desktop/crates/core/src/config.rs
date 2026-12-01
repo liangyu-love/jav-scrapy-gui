@@ -32,6 +32,8 @@ pub struct CrawlOptions {
     pub skip_existing: bool,
     pub start_page: u32,
     pub codes: Vec<String>,
+    pub uncensored: bool,
+    pub sub_only: bool,
     pub retry_count: u32,
     pub retry_delay_ms: u64,
 }
@@ -59,6 +61,8 @@ impl Default for CrawlOptions {
             skip_existing: false,
             start_page: 1,
             codes: Vec::new(),
+            uncensored: false,
+            sub_only: false,
             retry_count: DEFAULT_RETRY_COUNT,
             retry_delay_ms: DEFAULT_RETRY_DELAY_MS,
         }
@@ -124,6 +128,12 @@ pub struct CrawlArgs {
     /// 批量指定番号列表（逗号/空格/换行分隔），例如: "SSIS-001,MIDE-949"
     #[arg(long)]
     pub codes: Option<String>,
+    /// 抓取无码区内容 (/uncensored)
+    #[arg(long, action = ArgAction::SetTrue)]
+    pub uncensored: bool,
+    /// 仅抓取带有中文字幕标签的影片
+    #[arg(long = "sub-only", action = ArgAction::SetTrue)]
+    pub sub_only: bool,
 }
 
 pub fn parse_crawl_args<I, T>(args: I) -> Result<CrawlArgs, String>
@@ -192,6 +202,8 @@ pub fn options_from_parts(
         .as_deref()
         .map(parse_code_list)
         .unwrap_or_default();
+    options.uncensored = args.uncensored;
+    options.sub_only = args.sub_only;
 
     if let Some(base) = args
         .base
@@ -232,13 +244,36 @@ pub fn normalize_base(value: &str) -> String {
 }
 
 pub fn index_page_url(base: &str, search: Option<&str>, page: u32) -> String {
-    let base = normalize_base(base);
+    index_page_url_with_mode(base, search, page, false)
+}
+
+pub fn index_page_url_with_mode(
+    base: &str,
+    search: Option<&str>,
+    page: u32,
+    uncensored: bool,
+) -> String {
+    let mut base = normalize_base(base);
+    let already_scoped = base.contains("/genre/")
+        || base.contains("/search/")
+        || base.contains("/star/")
+        || base.contains("/uncensored");
+    if uncensored && !already_scoped {
+        base = format!("{}/uncensored", origin_for(&base));
+    }
     if let Some(keyword) = search.map(str::trim).filter(|value| !value.is_empty()) {
         let encoded = urlencoding_path(keyword);
-        if page <= 1 {
-            format!("{base}/search/{encoded}")
+        let prefix = if uncensored && !base.contains("/uncensored") {
+            format!("{}/uncensored", origin_for(&base))
+        } else if base.contains("/uncensored") {
+            format!("{}/uncensored", origin_for(&base))
         } else {
-            format!("{base}/search/{encoded}/{page}")
+            base
+        };
+        if page <= 1 {
+            format!("{prefix}/search/{encoded}")
+        } else {
+            format!("{prefix}/search/{encoded}/{page}")
         }
     } else if base.contains("/genre/") || base.contains("/search/") || base.contains("/star/") {
         if page <= 1 {
@@ -254,9 +289,17 @@ pub fn index_page_url(base: &str, search: Option<&str>, page: u32) -> String {
 }
 
 pub fn search_star_url(base: &str, name: &str) -> String {
+    search_star_url_with_mode(base, name, false)
+}
+
+pub fn search_star_url_with_mode(base: &str, name: &str, uncensored: bool) -> String {
     let origin = origin_for(base);
     let encoded = urlencoding_path(name.trim());
-    format!("{origin}/searchstar/{encoded}")
+    if uncensored {
+        format!("{origin}/uncensored/searchstar/{encoded}")
+    } else {
+        format!("{origin}/searchstar/{encoded}")
+    }
 }
 
 pub fn direct_film_url(base: &str, code: &str) -> String {
@@ -456,6 +499,18 @@ mod tests {
         assert_eq!(
             direct_film_url("https://www.busjav.casa/star/abc", "MIDE-949"),
             "https://www.busjav.casa/MIDE-949"
+        );
+        assert_eq!(
+            index_page_url_with_mode("https://www.javbus.com", None, 1, true),
+            "https://www.javbus.com/uncensored"
+        );
+        assert_eq!(
+            index_page_url_with_mode("https://www.javbus.com", None, 2, true),
+            "https://www.javbus.com/uncensored/page/2"
+        );
+        assert_eq!(
+            index_page_url_with_mode("https://www.javbus.com", Some("tokyo"), 1, true),
+            "https://www.javbus.com/uncensored/search/tokyo"
         );
     }
 }

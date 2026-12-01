@@ -38,7 +38,11 @@ pub enum CrawlSort {
     Hot,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+fn is_false(value: &bool) -> bool {
+    !*value
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
 pub struct FilmData {
     #[serde(default, deserialize_with = "null_as_default")]
     pub title: String,
@@ -71,6 +75,12 @@ pub struct FilmData {
         skip_serializing_if = "Option::is_none"
     )]
     pub hot_score: Option<u32>,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub favorite: bool,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub watched: bool,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub downloaded: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
