@@ -28,6 +28,8 @@ window.javLauncher = {
     hasTauri ? invoke('save_crawl_history', { entry }) : Promise.resolve({ ok: true }),
   saveDownloaderConfig: (config) =>
     hasTauri ? invoke('save_downloader_config', { config }) : Promise.resolve({ ok: true }),
+  saveDesktopPrefs: (prefs) =>
+    hasTauri ? invoke('save_desktop_prefs', prefs) : Promise.resolve({ ok: true }),
   testDownloader: (config) =>
     hasTauri ? invoke('test_downloader_cmd', { config }) : Promise.resolve({ ok: false, error: '仅桌面端支持测试下载器' }),
   pushToDownloader: (payload) =>
@@ -217,6 +219,8 @@ const watchInLibraryBtn = document.getElementById('watchInLibraryBtn');
 const openLogFromFeedback = document.getElementById('openLogFromFeedback');
 const commandPreview = document.getElementById('commandPreview');
 const copyCommandBtn = document.getElementById('copyCommandBtn');
+const closeToTrayInput = document.getElementById('closeToTray');
+const notifyOnCompleteInput = document.getElementById('notifyOnComplete');
 
 /* Slide-Over Log Drawer */
 const logDrawerWrap = document.getElementById('logDrawerWrap');
@@ -805,6 +809,12 @@ zoneButtons.forEach((btn) => {
     if (saved?.downloader && typeof saved.downloader === 'object') {
       downloaderConfig = { ...downloaderConfig, ...saved.downloader };
     }
+    if (typeof saved?.closeToTray === 'boolean') {
+      closeToTrayInput.checked = saved.closeToTray;
+    }
+    if (typeof saved?.notifyOnComplete === 'boolean') {
+      notifyOnCompleteInput.checked = saved.notifyOnComplete;
+    }
   } catch {
     // Fallback to localStorage outside Tauri.
   }
@@ -889,6 +899,16 @@ form.addEventListener('change', () => {
   refreshEnvStatus();
 });
 outputInput.addEventListener('change', () => persistDirs({ outputDir: outputInput.value.trim() }));
+closeToTrayInput.addEventListener('change', () => {
+  window.javLauncher
+    .saveDesktopPrefs({ closeToTray: closeToTrayInput.checked, notifyOnComplete: null })
+    .catch(() => {});
+});
+notifyOnCompleteInput.addEventListener('change', () => {
+  window.javLauncher
+    .saveDesktopPrefs({ closeToTray: null, notifyOnComplete: notifyOnCompleteInput.checked })
+    .catch(() => {});
+});
 copyCommandBtn.addEventListener('click', () => copyText(commandPreview.value, '已复制命令'));
 
 /* ═══ Job Lifecycle ═══ */

@@ -7,7 +7,11 @@ use jav_core::{
     LogLevel,
 };
 use serde::{Deserialize, Serialize};
-use tauri::{AppHandle, Emitter, Manager, State};
+use tauri::{
+    menu::{Menu, MenuItem},
+    tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
+    AppHandle, Emitter, Manager, State,
+};
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
@@ -61,6 +65,10 @@ impl JobState {
         let a = std::fs::canonicalize(writing).unwrap_or_else(|_| writing.clone());
         let b = std::fs::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf());
         a == b
+    }
+
+    fn is_running(&self) -> bool {
+        self.slot.lock().expect("job lock").is_some()
     }
 
     fn finish(&self) {
@@ -170,7 +178,11 @@ struct CrawlHistoryEntry {
     timestamp: String,
 }
 
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+fn default_true() -> bool {
+    true
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 struct AppSettings {
     #[serde(default, rename = "jav-gui-output-dir")]
     output_dir: String,
@@ -182,6 +194,24 @@ struct AppSettings {
     crawl_history: Vec<CrawlHistoryEntry>,
     #[serde(default)]
     downloader: DownloaderConfig,
+    #[serde(default = "default_true", rename = "closeToTray")]
+    close_to_tray: bool,
+    #[serde(default = "default_true", rename = "notifyOnComplete")]
+    notify_on_complete: bool,
+}
+
+impl Default for AppSettings {
+    fn default() -> Self {
+        Self {
+            output_dir: String::new(),
+            result_dir: String::new(),
+            recent_dirs: Vec::new(),
+            crawl_history: Vec::new(),
+            downloader: DownloaderConfig::default(),
+            close_to_tray: true,
+            notify_on_complete: true,
+        }
+    }
 }
 
 #[derive(Serialize)]
@@ -234,19 +264,155 @@ pub fn run() {
             remove_recent_dir,
             save_crawl_history,
             save_downloader_config,
+            save_desktop_prefs,
             test_downloader_cmd,
             push_to_downloader,
             get_env_status
         ])
+        .setup(|app| {
+            setup_system_tray(app.handle());
+            Ok(())
+        })
         .on_window_event(|window, event| {
-            if let tauri::WindowEvent::CloseRequested { .. } = event {
-                if let Some(state) = window.try_state::<JobState>() {
+            if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+                let app = window.app_handle();
+                let settings = read_settings(app);
+                let job_running = app
+                    .try_state::<JobState>()
+                    .map(|state| state.is_running())
+                    .unwrap_or(false);
+                if settings.close_to_tray && app.tray_by_id("main-tray").is_some() {
+                    api.prevent_close();
+                    let _ = window.hide();
+                    if job_running && settings.notify_on_complete {
+                        send_desktop_notification(
+                            "JAV Studio 已转入后台运行",
+                            "抓取任务仍在后台继续，点击系统托盘图标可随时恢复窗口。",
+                        );
+                    }
+                } else if let Some(state) = app.try_state::<JobState>() {
                     state.cancel();
                 }
             }
         })
-        .run(tauri::generate_context!())
-        .expect("启动窗口失败");
+        .build(tauri::generate_context!())
+        .expect("启动窗口失败")
+        .run(|app, event| {
+            #[cfg(target_os = "macos")]
+            if let tauri::RunEvent::Reopen {
+                has_visible_windows: false,
+                ..
+            } = event
+            {
+                show_main_window(app);
+            }
+            let _ = (app, event);
+        });
+}
+
+fn show_main_window(app: &AppHandle) {
+    if let Some(window) = app.get_webview_window("main") {
+        let _ = window.show();
+        let _ = window.unminimize();
+        let _ = window.set_focus();
+    }
+}
+
+fn setup_system_tray(app: &AppHandle) {
+    let Ok(show_item) = MenuItem::with_id(app, "tray_show", "显示 JAV Studio", true, None::<&str>)
+    else {
+        return;
+    };
+    let Ok(hide_item) = MenuItem::with_id(app, "tray_hide", "隐藏到托盘", true, None::<&str>) else {
+        return;
+    };
+    let Ok(quit_item) = MenuItem::with_id(app, "tray_quit", "彻底退出", true, None::<&str>) else {
+        return;
+    };
+    let Ok(menu) = Menu::with_items(app, &[&show_item, &hide_item, &quit_item]) else {
+        return;
+    };
+
+    let mut builder = TrayIconBuilder::with_id("main-tray")
+        .menu(&menu)
+        .tooltip("JAV Studio")
+        .show_menu_on_left_click(false)
+        .on_menu_event(|app, event| match event.id.as_ref() {
+            "tray_show" => show_main_window(app),
+            "tray_hide" => {
+                if let Some(window) = app.get_webview_window("main") {
+                    let _ = window.hide();
+                }
+            }
+            "tray_quit" => {
+                if let Some(state) = app.try_state::<JobState>() {
+                    state.cancel();
+                }
+                app.exit(0);
+            }
+            _ => {}
+        })
+        .on_tray_icon_event(|tray, event| {
+            if let TrayIconEvent::Click {
+                button: MouseButton::Left,
+                button_state: MouseButtonState::Up,
+                ..
+            } = event
+            {
+                show_main_window(tray.app_handle());
+            }
+        });
+
+    if let Some(icon) = app.default_window_icon().cloned() {
+        builder = builder.icon(icon);
+    }
+    let _ = builder.build(app);
+}
+
+fn send_desktop_notification(title: &str, body: &str) {
+    let title = title.replace(['\r', '\n'], " ");
+    let body = body.replace(['\r', '\n'], " ");
+    std::thread::spawn(move || {
+        #[cfg(target_os = "macos")]
+        {
+            let esc = |s: &str| s.replace('\\', "\\\\").replace('"', "\\\"");
+            let script = format!(
+                "display notification \"{}\" with title \"{}\"",
+                esc(&body),
+                esc(&title)
+            );
+            let _ = std::process::Command::new("osascript")
+                .args(["-e", &script])
+                .output();
+        }
+        #[cfg(target_os = "linux")]
+        {
+            let _ = std::process::Command::new("notify-send")
+                .args([&title, &body])
+                .output();
+        }
+        #[cfg(target_os = "windows")]
+        {
+            use std::os::windows::process::CommandExt;
+            let esc = |s: &str| s.replace('\'', "''");
+            let ps = format!(
+                "[Windows.UI.Notifications.ToastNotificationManager, Windows.UI.Notifications, ContentType = WindowsRuntime] > $null; \
+                 $template = [Windows.UI.Notifications.ToastNotificationManager]::GetTemplateContent([Windows.UI.Notifications.ToastTemplateType]::ToastText02); \
+                 $texts = $template.GetElementsByTagName('text'); \
+                 $texts.Item(0).AppendChild($template.CreateTextNode('{}')) > $null; \
+                 $texts.Item(1).AppendChild($template.CreateTextNode('{}')) > $null; \
+                 $toast = [Windows.UI.Notifications.ToastNotification]::new($template); \
+                 [Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier('JAV Studio').Show($toast)",
+                esc(&title),
+                esc(&body)
+            );
+            const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+            let _ = std::process::Command::new("powershell")
+                .args(["-NoProfile", "-WindowStyle", "Hidden", "-Command", &ps])
+                .creation_flags(CREATE_NO_WINDOW)
+                .output();
+        }
+    });
 }
 
 fn settings_file(app: &AppHandle) -> Option<PathBuf> {
@@ -377,6 +543,27 @@ fn save_downloader_config(
     let _guard = lock.0.lock().expect("settings lock");
     let mut current = read_settings(&app);
     current.downloader = config;
+    match write_settings(&app, &current) {
+        Ok(()) => CommandResult::success(),
+        Err(error) => CommandResult::fail(error),
+    }
+}
+
+#[tauri::command]
+fn save_desktop_prefs(
+    app: AppHandle,
+    lock: State<'_, SettingsLock>,
+    close_to_tray: Option<bool>,
+    notify_on_complete: Option<bool>,
+) -> CommandResult {
+    let _guard = lock.0.lock().expect("settings lock");
+    let mut current = read_settings(&app);
+    if let Some(val) = close_to_tray {
+        current.close_to_tray = val;
+    }
+    if let Some(val) = notify_on_complete {
+        current.notify_on_complete = val;
+    }
     match write_settings(&app, &current) {
         Ok(()) => CommandResult::success(),
         Err(error) => CommandResult::fail(error),
@@ -712,14 +899,22 @@ fn emit_engine(app: &AppHandle, job_kind: &'static str, debug: bool, event: Engi
                 },
             );
         }
-        EngineEvent::Failed { message } => emit_message(app, "error", message, Some(job_kind)),
+        EngineEvent::Failed { message } => {
+            if read_settings(app).notify_on_complete {
+                send_desktop_notification("JAV Studio 任务出错", &message);
+            }
+            emit_message(app, "error", message, Some(job_kind));
+        }
         EngineEvent::Cancelled => emit_message(app, "stopped", "任务已停止", Some(job_kind)),
         EngineEvent::Finished { saved } => {
             let message = match job_kind {
                 "update" => format!("防屏蔽地址更新完成，当前缓存共 {saved} 个"),
                 "repair" => format!("缺失封面补全完成，共补全 {saved} 张"),
-                _ => format!("任务结束，写入 {saved} 条"),
+                _ => format!("抓取完成，本次写入 {saved} 部影片"),
             };
+            if read_settings(app).notify_on_complete {
+                send_desktop_notification("JAV Studio 任务完成", &message);
+            }
             emit_message(app, "closed", message, Some(job_kind));
         }
     }

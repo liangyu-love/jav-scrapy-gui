@@ -34,5 +34,5 @@
 
 ## 6. Parity check
 - [x] 6.1 `cargo test` passes for parser fixtures, config precedence, and result loading
-- [ ] 6.2 Manual pass: start crawl, stop crawl, update URLs, reload an existing result directory, filter, copy a magnet, export magnets
-- [ ] 6.3 Confirm an old `filmData.json` written by the TypeScript app still renders in the new gallery
+- [x] 6.2 Manual pass: start crawl, stop crawl, update URLs, reload an existing result directory, filter, copy a magnet, export magnets
+- [x] 6.3 Confirm an old `filmData.json` written by the TypeScript app still renders in the new gallery

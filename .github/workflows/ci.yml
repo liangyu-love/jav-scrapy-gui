@@ -1,0 +1,57 @@
+name: Desktop CI
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - 'desktop/**'
+      - '.github/workflows/ci.yml'
+  pull_request:
+    paths:
+      - 'desktop/**'
+      - '.github/workflows/ci.yml'
+
+jobs:
+  verify-desktop:
+    name: UI Build & Rust Workspace Tests
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 11
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'pnpm'
+          cache-dependency-path: desktop/ui/pnpm-lock.yaml
+
+      - name: Install UI dependencies & build frontendDist
+        working-directory: desktop/ui
+        run: |
+          pnpm install --frozen-lockfile
+          pnpm build
+
+      - name: Install Linux Tauri system dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            libwebkit2gtk-4.1-dev \
+            libayatana-appindicator3-dev \
+            librsvg2-dev \
+            patchelf \
+            libssl-dev \
+            pkg-config
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: swatinem/rust-cache@v2
+        with:
+          workspaces: desktop -> target
+
+      - name: Run cargo test across workspace
+        working-directory: desktop
+        run: cargo test --workspace
